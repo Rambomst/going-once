@@ -1,12 +1,16 @@
 ## Interface: 16001
 ## Title: Going Once
-## Notes: A Buyout button on every row of the auction house list: hover, click, bought.
+## Notes: Buy and post in one click at the auction house, with prices in item tooltips for your faction's house and the neutral one.
 ## Author: rambomst
 ## Version: @project-version@
 ## IconTexture: Interface\Icons\INV_Misc_Coin_01
-## SavedVariables: GoingOnceDB
+## SavedVariables: GoingOnceDB, GoingOncePrices
+## OptionalDeps: Auctionator
 ## X-Curse-Project-ID: 1809633
 ## X-Wago-ID: BKpE8ZGE
 
 GoingOnce.lua
+Prices.lua
+Tooltip.lua
+Sell.lua
 GoingOnce.xml

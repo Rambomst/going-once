@@ -1,5 +1,24 @@
 # Changelog
 
+## v1.3.0
+
+- **Prices.** Opening the auction house scans every item's cheapest price and how many are listed, in a few seconds,
+  at most every 15 minutes for each house. A line under the list says when it is scanning and how old the prices
+  are; click it to scan again. Hold Shift as you open the auction house to skip the scan, or turn it off in the
+  settings. Your own searches and the rows you rest the mouse on update prices too.
+- **Your faction's auction house and the neutral one keep their prices apart.** Booty Bay, Gadgetzan and Everlook
+  have their own.
+- **Item tooltips** show the price at your faction's house and at the neutral one, with how long ago it was seen and
+  how many were listed. Once there are three days of prices, a second line compares it with the usual price. Hold
+  Shift over a stack for the whole stack's price.
+- **A Post list beside the Sell tab** shows everything in your bags the auction house takes, most valuable first.
+  Rest the mouse on an item and click Post: a trade good posts every one you carry at the cheapest price listed,
+  anything else one at a time. Below what a vendor pays it asks for a second click.
+- **Addons that read Auctionator's prices** (SkillUp Forever, DisenchantBuddy, Syndicator and others) get Going
+  Once's while Auctionator is not installed. With Auctionator or AHDB installed, Going Once keeps the prices their
+  scans find instead of scanning on its own.
+- The chat line setting is now "Chat lines": purchases, posts and scans.
+
 ## v1.2.1
 
 - The red "Internal auction error" no longer flashes when you buy gear whose price has copper in it. The auction

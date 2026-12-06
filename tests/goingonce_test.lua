@@ -110,8 +110,26 @@ end
 local Session = {}
 Session.__index = Session
 
+-- The auctioneer the auction house opens at: "Alliance" or "Horde" at a faction house, nil at the neutral one, whose
+-- goblins belong to no faction (UnitFactionGroup gives nothing).
+local function setAuctioneer(sim, faction)
+	sim.world.units.npc = { name = "Auctioneer", faction = faction }
+	if not sim.neutralPatched then
+		sim.neutralPatched = true
+		local factionOf = sim.impl.UnitFactionGroup
+		sim.impl.UnitFactionGroup = function(unit)
+			if unit == "npc" and sim.world.units.npc and sim.world.units.npc.faction == nil then
+				return nil
+			end
+			return factionOf(unit)
+		end
+	end
+end
+
 -- A logged-in client at an open auction house that has searched once. opts.addon = false runs Blizzard alone;
--- opts.prepare(server) changes what the server holds before the client first asks.
+-- opts.prepare(server) changes what the server holds before the client first asks. opts.auctioneer: the
+-- auctioneer's faction ("Horde" by default; false for a neutral one). opts.noSearch leaves the browse list as it
+-- opened, so a scan on open can run; opts.shift holds Shift as it opens; opts.stubs loads forever_sim stand-ins.
 local function open(opts)
 	opts = opts or {}
 	-- GOINGONCE_BASELINE=1 runs a scenario on Blizzard's UI alone, to tell a sim gap from an addon fault.
@@ -120,6 +138,9 @@ local function open(opts)
 	end
 	local sim = Sim.new({ cache = CACHE })
 	patchSim(sim)
+	for name, options in pairs(opts.stubs or {}) do
+		sim:stub(name, options)
+	end
 	if opts.addon ~= false then
 		sim:addon(ADDON_DIR)
 	end
@@ -136,11 +157,30 @@ local function open(opts)
 	sim:loadBlizzard("Blizzard_AuctionHouseUI")
 	server:tick(0.1)
 	local G = sim.G
-	sim:showPanel(G.AuctionHouseFrame)
-	server:tick(0.1)
 	local s = setmetatable({ sim = sim, server = server, G = G }, Session)
-	s:search()
+	s:openHouse(opts.auctioneer == nil and "Horde" or opts.auctioneer or nil, opts.shift)
+	if not opts.noSearch then
+		s:search()
+	end
 	return s
+end
+
+-- The auction house opening at an auctioneer, as the client does it: the event, then Blizzard's frame.
+function Session:openHouse(faction, shift)
+	setAuctioneer(self.sim, faction)
+	self.sim.modifiers.shift = shift or nil
+	self.server:fire("AUCTION_HOUSE_SHOW")
+	self.sim:showPanel(self.G.AuctionHouseFrame)
+	self.sim.modifiers.shift = nil
+	self.server:tick(0.1)
+end
+
+function Session:closeHouse()
+	self.sim.run(function()
+		self.G.HideUIPanel(self.G.AuctionHouseFrame)
+	end)
+	self.server:fire("AUCTION_HOUSE_CLOSED")
+	self.server:tick(0.2)
 end
 
 function Session:search()
@@ -270,6 +310,90 @@ function Session:tooltip()
 		lines[#lines + 1] = plain(fs and fs:GetText() or "")
 	end
 	return table.concat(lines, " / ")
+end
+
+-- The tooltip's lines with their right-hand text: "Horde AH 1m, 40 listed = 50c / ...".
+function Session:tooltipLines()
+	local lines = {}
+	local G = self.G
+	for i = 1, G.GameTooltip:NumLines() do
+		local left, right = G["GameTooltipTextLeft" .. i], G["GameTooltipTextRight" .. i]
+		local line = plain(left and left:GetText() or "")
+		local r = right and right:IsShown() and right:GetText()
+		if r and r ~= "" then
+			line = line .. " = " .. plain(r)
+		end
+		lines[#lines + 1] = line
+	end
+	return table.concat(lines, " / ")
+end
+
+-- The item tooltip, as any frame of the game or another addon shows it.
+function Session:itemTooltip(itemID)
+	self.sim.items[itemID] = self.sim.items[itemID] or { name = "Item " .. itemID }
+	self.sim.run(function()
+		self.G.GameTooltip:SetOwner(self.G.UIParent, "ANCHOR_NONE")
+		self.G.GameTooltip:SetItemByID(itemID)
+	end)
+	return self:tooltipLines()
+end
+
+-- What /reload would save of the prices: the houses, by their key ("xx normal Horde").
+function Session:prices()
+	return (self.sim:savedState().GoingOncePrices or {}).houses or {}
+end
+
+-- The one house saved whose key ends with `name`.
+function Session:house(name)
+	for key, house in pairs(self:prices()) do
+		if key:sub(-#name) == name then
+			return house, key
+		end
+	end
+end
+
+function Session:status()
+	return plain(self.G.GoingOnceScanStatus.Text:GetText() or "")
+end
+
+function Session:openSell()
+	self.sim:click(self.G.AuctionHouseFrame.SellTab)
+	self.server:tick(0.3)
+end
+
+-- The Post list's row for the item, as shown.
+function Session:sellRow(itemID)
+	for _, frame in ipairs(self:sellFrames()) do
+		if frame.row and frame.row.itemID == itemID then
+			return frame
+		end
+	end
+	error("no Post row for item " .. itemID, 2)
+end
+
+-- The Post list's rows on screen, top to bottom.
+function Session:sellFrames()
+	local out = {}
+	for _, frame in ipairs(self.G.GoingOnceSellList.ScrollBox:GetFrames()) do
+		if frame.row and frame:IsShown() then
+			out[#out + 1] = frame
+		end
+	end
+	return out
+end
+
+function Session:postLabel(itemID)
+	return plain(self:sellRow(itemID).Post:GetText() or "")
+end
+
+function Session:hoverPost(itemID, wait)
+	self.sim:hover(self:sellRow(itemID).Post)
+	self.server:tick(wait or 0.4)
+end
+
+function Session:clickPost(itemID, wait)
+	self.sim:click(self:sellRow(itemID).Post)
+	self.server:tick(wait or 0.4)
 end
 
 -- Errors the addon caused (in its code or in execution it tainted).
@@ -1392,6 +1516,424 @@ test("Going Once adds no Blizzard errors", function()
 	if #extra > 0 then
 		error("errors only with Going Once:\n" .. table.concat(extra, "\n"))
 	end
+end)
+
+---------------------------------------------------------------------------------------------------------------
+-- Prices: scans, houses, tooltips and other addons
+---------------------------------------------------------------------------------------------------------------
+
+-- Eight browse rows (six items, two trade goods), three to a page: a scan takes three answers.
+local PAGED = { browsePage = 3 }
+
+-- Opens the auction house and lets the scan on open run to its end.
+local function scanned(opts)
+	opts = opts or {}
+	opts.noSearch = true
+	opts.spec = opts.spec or PAGED
+	local s = open(opts)
+	s.server:tick(2)
+	return s
+end
+
+test("opening the auction house scans every price, page by page, and says so", function()
+	local s = open({ noSearch = true, spec = PAGED })
+	s.server:tick(0.5)
+	eq(s.server:count("SendBrowseQuery"), 0, "it waits a moment for Blizzard's own first search")
+	s.server:tick(1.5)
+	eq(s.server:count("SendBrowseQuery"), 1, "the scan's search")
+	eq(s.server:last("SendBrowseQuery").args[1].searchString, "", "for everything")
+	-- Blizzard's list asks for more of a short list too, as it does for Auctionator's scan in game.
+	eq(#s.server.browse, 8, "every page came")
+	ok(s:status():find("Horde auction house prices: 8 items, just now", 1, true), "status: " .. s:status())
+	ok(s:chat():find("scanning the Horde auction house for prices. Hold Shift", 1, true), "first time: " .. s:chat())
+	ok(s:chat():find("Horde auction house prices updated: 8 items in 1 s.", 1, true), "done: " .. s:chat())
+	local house = s:house("Horde")
+	ok(house, "prices saved for the Horde auction house")
+	eq(house.price[2589], 50, "linen's cheapest")
+	eq(house.listed[2589], 40, "linen listed")
+	eq(house.price[2001], 2 * GOLD, "the sword's cheapest")
+	eq(house.listed[2002], 3, "every helm auction counted")
+	ok(house.scanned, "scan time kept")
+	noAddonErrors(s)
+end)
+
+test("holding Shift as it opens skips the scan; the status line scans on a click", function()
+	local s = open({ noSearch = true, shift = true, spec = PAGED })
+	s.server:tick(2)
+	eq(s.server:count("SendBrowseQuery"), 0, "no scan")
+	ok(
+		s:status():find("No prices from the Horde auction house yet. Click to scan.", 1, true),
+		"says so: " .. s:status()
+	)
+	s.sim:click(s.G.GoingOnceScanStatus)
+	s.server:tick(1)
+	eq(s.server:count("SendBrowseQuery"), 1, "scanned on the click")
+	ok(s:status():find("prices: 8 items", 1, true), "status: " .. s:status())
+	noAddonErrors(s)
+end)
+
+test("with the scan on open turned off, it only scans on a click", function()
+	local s = open({ noSearch = true, saved = { GoingOnceDB = { scanOnOpen = false } } })
+	s.server:tick(2)
+	eq(s.server:count("SendBrowseQuery"), 0, "no scan")
+	noAddonErrors(s)
+end)
+
+test("each house is scanned on open at most every 15 minutes", function()
+	local s = scanned()
+	eq(s.server:count("SendBrowseQuery"), 1, "first visit")
+	s:closeHouse()
+	s:openHouse("Horde")
+	s.server:tick(2)
+	eq(s.server:count("SendBrowseQuery"), 1, "not again so soon")
+	s:closeHouse()
+	local key = select(2, s:house("Horde"))
+	s.G.GoingOncePrices.houses[key].scanned = s.G.GetServerTime() - 16 * 60
+	s:openHouse("Horde")
+	s.server:tick(2)
+	eq(s.server:count("SendBrowseQuery"), 2, "again after 15 minutes")
+	noAddonErrors(s)
+end)
+
+test("a search of your own stops the scan; what it found stays", function()
+	local s = open({ noSearch = true, spec = { browsePage = 3, latency = 0.3 } })
+	s.server:tick(1.35)
+	eq(s.server:countOurs("RequestMoreBrowseResults"), 1, "the scan is on its second page")
+	s:search()
+	s.server:tick(1)
+	eq(s.server:countOurs("RequestMoreBrowseResults"), 1, "and asks for no more")
+	ok(s:status():find("stopped at 3 items", 1, true), "status: " .. s:status())
+	local house = s:house("Horde")
+	eq(house.price[2001], 2 * GOLD, "the first page's prices are kept")
+	eq(house.scanned, nil, "the house does not count as scanned")
+	noAddonErrors(s)
+end)
+
+-- One row a page: the scan takes long enough to rest the mouse on its first row meanwhile.
+local SLOW_SCAN = { browsePage = 1, latency = 0.3 }
+
+test("reads wait for the scan, and a Buy click ends it", function()
+	local s = open({ noSearch = true, spec = SLOW_SCAN })
+	s.server:tick(1.5)
+	ok(s.G.GoingOnceScanStatus.Text:GetText():find("Scanning", 1, true), "scanning: " .. s:status())
+	s:hoverButton(118, 0.2)
+	eq(s.server:count("SendSearchQuery"), 0, "the read waits for the scan")
+	eq(s:label(118), "...", "and the button shows it")
+	s.server:tick(4)
+	eq(s.server:count("SendSearchQuery"), 1, "it goes out once the scan is done")
+	eq(s:label(118), "Buy", "ready")
+
+	local t = open({ noSearch = true, spec = SLOW_SCAN })
+	t.server:tick(1.5)
+	t.sim:click(t:button(118))
+	t.server:tick(0.8)
+	ok(t:status():find("stopped", 1, true), "the click stopped the scan: " .. t:status())
+	eq(t.server:count("SendSearchQuery"), 1, "and read the sword at once")
+	noAddonErrors(s)
+	noAddonErrors(t)
+end)
+
+-- The refresh a read causes comes up to 0.58 s after it (in game, 2026-11-18); a scan sent meanwhile must not take it
+-- for its own first answer, which would keep the list's older prices and drop the scan's first page.
+test("a scan right after a read waits out the read's refresh", function()
+	local s = open({
+		spec = { browsePage = 3, browseRefreshOnSearch = true, browseRefreshDelay = 0.1, browseAnswer = 0.4 },
+	})
+	s.server:tick(0.5)
+	-- the sword gets cheaper after the list was searched
+	s.server.items["2001:0:0:0"].auctions[1].buyout = 1 * GOLD
+	s.sim:hover(s:button(2002))
+	s.server:tick(0.1)
+	eq(s.server:count("SendSearchQuery"), 1, "a read went out")
+	s.sim:click(s.G.GoingOnceScanStatus)
+	s.server:tick(4)
+	eq(s:house("Horde").price[2001], 1 * GOLD, "the scan's own answer is kept")
+	ok(s:status():find("prices: 8 items", 1, true), "status: " .. s:status())
+	noAddonErrors(s)
+end)
+
+-- Blizzard searches the favorites as its frame shows; a slow answer to that must not pass for the scan's.
+test("the scan on open waits for the favorites search Blizzard sends first", function()
+	local s = open({ noSearch = true, spec = { browsePage = 3, browseAnswer = 1.5, favorites = { 2001 } } })
+	s.sim.run(function()
+		s.G.C_AuctionHouse.SearchForFavorites({})
+	end)
+	s.server:tick(1.3)
+	eq(s.server:count("SendBrowseQuery"), 0, "no scan while the favorites are unanswered")
+	s.server:tick(0.6)
+	eq(s.server:count("SendBrowseQuery"), 1, "the scan once they are")
+	s.server:tick(3)
+	ok(s:status():find("prices: 8 items", 1, true), "status: " .. s:status())
+	noAddonErrors(s)
+end)
+
+test("another addon's scan of the whole house is kept as Going Once's own", function()
+	local s = open({ noSearch = true, shift = true, spec = PAGED })
+	s.server:tick(1)
+	s.sim.run(function()
+		s.G.C_AuctionHouse.SendBrowseQuery({ searchString = "", sorts = {}, filters = {}, itemClassFilters = {} })
+	end)
+	-- Its pages come as Blizzard's list (or that addon) asks for them.
+	s.server:tick(1)
+	eq(
+		s.server:countOurs("SendBrowseQuery") + s.server:countOurs("RequestMoreBrowseResults"),
+		0,
+		"Going Once asked for nothing"
+	)
+	ok(s:status():find("Horde auction house prices: 8 items", 1, true), "status: " .. s:status())
+	eq(s:chat():find("prices updated", 1, true), nil, "the other addon says so, not Going Once")
+	ok(s:house("Horde").scanned, "the house counts as scanned")
+	noAddonErrors(s)
+end)
+
+test("while Auctionator is loaded, Going Once does not scan on its own or answer for it", function()
+	local s = open({ noSearch = true, stubs = { Auctionator = { prices = { [2589] = 77 } } } })
+	s.server:tick(2)
+	eq(s.server:count("SendBrowseQuery"), 0, "Auctionator scans")
+	local price
+	s.sim.run(function()
+		price = s.G.Auctionator.API.v1.GetAuctionPriceByItemID("Test", 2589)
+	end)
+	eq(price, 77, "Auctionator's own API answers")
+	noAddonErrors(s)
+end)
+
+test("a neutral auction house keeps its prices apart, and tooltips show both", function()
+	local s = scanned()
+	s:closeHouse()
+	s.server.commodities[2589].tiers[1].unitPrice = 70
+	s.server.commodities[2589].tiers[1].quantity = 4
+	s:openHouse(nil)
+	s.server:tick(2)
+	local horde, neutral = s:house("Horde"), s:house("Neutral")
+	ok(neutral, "the neutral house has prices of its own")
+	eq(neutral.price[2589], 60, "neutral linen")
+	eq(horde.price[2589], 50, "Horde linen unchanged")
+	local tip = s:itemTooltip(2589)
+	ok(tip:find("Horde AH 1m, 40 listed = 50c", 1, true), "Horde line: " .. tip)
+	ok(tip:find("Neutral AH 1m, 34 listed = 60c", 1, true), "neutral line: " .. tip)
+	noAddonErrors(s)
+end)
+
+test("item tooltips add nothing for an item never seen, or with the option off", function()
+	local s = scanned()
+	eq(s:itemTooltip(9999):find("AH", 1, true), nil, "nothing for an unseen item")
+	s.sim.run(function()
+		s.G.Settings.GetSetting("GoingOnce_tooltipPrices"):SetValue(false)
+	end)
+	eq(s:itemTooltip(2589):find("AH", 1, true), nil, "nothing with the option off")
+	noAddonErrors(s)
+end)
+
+test("the tooltip's trend line compares with the usual price of the last days", function()
+	local s = scanned()
+	local _, key = s:house("Horde")
+	local house = s.G.GoingOncePrices.houses[key]
+	local today = house.day[2589]
+	house.history[2589] = string.format("%d,50,30 %d,40,30 %d,40,30", today - 3, today - 2, today - 1)
+	local tip = s:itemTooltip(2589)
+	ok(tip:find("4 days = +25%, 40 listed (avg 33)", 1, true), "trend: " .. tip)
+	noAddonErrors(s)
+end)
+
+test("other addons read the prices through Auctionator's API while it is not installed", function()
+	local s = scanned()
+	local G = s.G
+	local got = {}
+	s.sim.run(function()
+		local api = G.Auctionator.API.v1
+		got.linen = api.GetAuctionPriceByItemID("SkillUpForever", 2589)
+		got.sword =
+			api.GetAuctionPriceByItemLink("Syndicator", "|cff1eff00|Hitem:2001::::::::60:::::::::|h[Test Sword]|h|r")
+		got.age = api.GetAuctionAgeByItemID("SkillUpForever", 2589)
+		got.exact = api.IsAuctionDataExactByItemID("DisenchantBuddy", 2589)
+		got.unseen = api.GetAuctionPriceByItemID("DisenchantBuddy", 9999)
+		got.lists = api.CreateShoppingList
+		got.badCaller = not pcall(api.GetAuctionPriceByItemID, nil, 2589)
+		api.RegisterForDBUpdate("SkillUpForever", function()
+			got.updates = (got.updates or 0) + 1
+		end)
+	end)
+	eq(got.linen, 50, "price by item ID")
+	eq(got.sword, 2 * GOLD, "price by link")
+	eq(got.age, 0, "seen today")
+	eq(got.exact, true, "exact")
+	eq(got.unseen, nil, "nothing for an item never seen")
+	eq(got.lists, nil, "no shopping lists: those stay Auctionator's")
+	eq(got.badCaller, true, "a caller must name itself")
+	s.sim:click(s.G.GoingOnceScanStatus)
+	s.server:tick(2)
+	ok((got.updates or 0) >= 1, "told when the prices change")
+	noAddonErrors(s)
+end)
+
+test("GoingOnceAPI gives each house's price apart", function()
+	local s = scanned()
+	local got = {}
+	s.sim.run(function()
+		local api = s.G.GoingOnceAPI
+		got.price, got.seen, got.listed = api.GetPrice(2589)
+		got.neutral = api.GetPrice(2589, "Neutral")
+		got.house = api.GetHouse()
+	end)
+	eq(got.price, 50, "the open house's price")
+	ok(got.seen, "when it was seen")
+	eq(got.listed, 40, "how many listed")
+	eq(got.neutral, nil, "nothing for a house not visited")
+	eq(got.house, "Horde", "the open house")
+	noAddonErrors(s)
+end)
+
+test("a read of the Buy column updates that item's price", function()
+	local s = scanned()
+	s.server.commodities[118].tiers[1].unitPrice = 8 * SILVER
+	s:hoverButton(118)
+	eq(s:house("Horde").price[118], 8 * SILVER, "the read's price")
+	noAddonErrors(s)
+end)
+
+---------------------------------------------------------------------------------------------------------------
+-- Selling: the Post list
+---------------------------------------------------------------------------------------------------------------
+
+local BAGS = {
+	{ itemID = 118, count = 3 },
+	{ itemID = 118, count = 2 },
+	{ itemID = 2001 },
+	{ itemID = 2001 },
+	{ itemID = 2589, count = 20 },
+	{ itemID = 4000, name = "Soulbound Ring", bound = true },
+}
+
+local function selling(opts)
+	opts = opts or {}
+	opts.spec = opts.spec or {}
+	opts.spec.bags = opts.spec.bags or BAGS
+	opts.spec.browsePage = opts.spec.browsePage or 3
+	local s = scanned(opts)
+	s:openSell()
+	return s
+end
+
+test("the Post list shows what the auction house takes from your bags, most valuable first", function()
+	local s = selling()
+	ok(s.G.GoingOnceSellList:IsVisible(), "shown beside the Sell tab")
+	local names = {}
+	for _, frame in ipairs(s:sellFrames()) do
+		names[#names + 1] = plain(frame.Name:GetText())
+	end
+	eq(table.concat(names, ", "), "Test Sword x2, Minor Healing Potion x5, Linen Cloth x20", "rows")
+	eq(plain(s:sellRow(118).Price:GetText()), "10s", "the potion's price from the scan")
+	s.sim:click(s.G.AuctionHouseFrame.BuyTab)
+	s.server:tick(0.2)
+	ok(not s.G.GoingOnceSellList:IsVisible(), "hidden on the Buy tab")
+	noAddonErrors(s)
+end)
+
+test("resting on Post reads the price; one click posts every trade good you carry at the cheapest", function()
+	local s = selling()
+	s:hoverPost(118)
+	eq(s.server:last("SendSearchQuery").args[1].itemID, 118, "read the potion")
+	ok(s:tooltip():find("Posts 5 at 10s each (50s).", 1, true), "tooltip: " .. s:tooltip())
+	ok(s:tooltip():find("8 Hours, deposit", 1, true), "duration and deposit: " .. s:tooltip())
+	s:clickPost(118, 0.15)
+	local post = s.server:last("PostCommodity")
+	ok(post and post.hardware, "posted from the click")
+	eq(post.args[2], 2, "the Sell tab's duration")
+	eq(post.args[3], 5, "all five")
+	eq(post.args[4], 10 * SILVER, "at the cheapest")
+	eq(s:postLabel(118), "Posted", "flash")
+	ok(s:chat():find("posted 5 .*Minor Healing Potion.* at 10s each %(50s%), 8 hours%."), "chat: " .. s:chat())
+	s.server:tick(1)
+	for _, frame in ipairs(s:sellFrames()) do
+		ok(frame.row.itemID ~= 118, "the potions left the list")
+	end
+	noAddonErrors(s)
+end)
+
+test("gear posts one at a time at the cheapest buyout", function()
+	local s = selling()
+	s:hoverPost(2001)
+	ok(s:tooltip():find("Posts one of your 2 for 2g.", 1, true), "tooltip: " .. s:tooltip())
+	s:clickPost(2001, 1)
+	local post = s.server:last("PostItem")
+	ok(post and post.hardware, "posted from the click")
+	eq(post.args[3], 1, "one")
+	eq(post.args[5], 2 * GOLD, "at the cheapest buyout")
+	eq(plain(s:sellRow(2001).Name:GetText()), "Test Sword", "one left")
+	noAddonErrors(s)
+end)
+
+test("a post below what a vendor pays needs a second click", function()
+	local s = selling()
+	s:hoverPost(2589)
+	eq(s:postLabel(2589), "Post", "label")
+	ok(s:tooltip():find("A vendor pays more (1s each). Click twice to post.", 1, true), "warns: " .. s:tooltip())
+	s:clickPost(2589)
+	eq(s.server:count("PostCommodity"), 0, "the first click only arms")
+	eq(s:postLabel(2589), "50c", "the price to confirm")
+	s:clickPost(2589)
+	eq(s.server:count("PostCommodity"), 1, "the second posts")
+	noAddonErrors(s)
+end)
+
+test("a post the server wants confirmed waits for the second click, not Blizzard's dialog", function()
+	local s = selling({ spec = { postWarning = true } })
+	s:hoverPost(118)
+	s:clickPost(118)
+	eq(s:postLabel(118), "Confirm", "asks")
+	ok(s:tooltip():find("weekly maintenance", 1, true), "says why: " .. s:tooltip())
+	eq(
+		s.G.AuctionHouseFrame:IsEventRegistered("AUCTION_HOUSE_POST_WARNING"),
+		false,
+		"Blizzard's frame does not show its dialog for this post"
+	)
+	eq(s.G.StaticPopup_FindVisible("AUCTION_HOUSE_POST_WARNING"), nil, "no dialog")
+	s:clickPost(118)
+	eq(s.server:count("ConfirmPostCommodity"), 1, "confirmed by the click")
+	ok(s:chat():find("posted 5", 1, true), "posted: " .. s:chat())
+	eq(s.G.AuctionHouseFrame:IsEventRegistered("AUCTION_HOUSE_POST_WARNING"), true, "Blizzard's frame listens again")
+	noAddonErrors(s)
+end)
+
+test("a refused post says nothing was posted", function()
+	local s = selling({ spec = { postRefuse = 2 } })
+	s:hoverPost(118)
+	s:clickPost(118)
+	ok(s:chat():find("refused that auction", 1, true), "says so: " .. s:chat())
+	ok(s:chat():find("Nothing was posted", 1, true), "nothing posted")
+	eq(s:postLabel(118), "Post", "button back")
+	noAddonErrors(s)
+end)
+
+test("an item none of which is listed posts at the last price seen, or asks for your own", function()
+	local bags = {
+		{ itemID = 4001, name = "Rare Find" },
+		{ itemID = 4002, name = "Odd Trinket" },
+	}
+	local s = selling({ spec = { bags = bags } })
+	local _, key = s:house("Horde")
+	local house = s.G.GoingOncePrices.houses[key]
+	house.price[4001], house.seen[4001], house.listed[4001] = 3 * GOLD, s.G.GetServerTime() - 7200, 1
+	s:hoverPost(4001)
+	ok(s:tooltip():find("None listed now: the last price seen here, 2 h ago.", 1, true), "tooltip: " .. s:tooltip())
+	s:clickPost(4001)
+	eq(s.server:last("PostItem").args[5], 3 * GOLD, "posted at the price seen")
+	s:hoverPost(4002)
+	ok(not s:sellRow(4002).Post:IsEnabled(), "nothing to post at")
+	ok(s:tooltip():find("Set your own in the Sell tab", 1, true), "says how: " .. s:tooltip())
+	noAddonErrors(s)
+end)
+
+test("the Post list can be turned off", function()
+	local s = selling({ saved = { GoingOnceDB = { sellList = false } } })
+	ok(not s.G.GoingOnceSellList:IsVisible(), "not shown")
+	s.sim.run(function()
+		s.G.Settings.GetSetting("GoingOnce_sellList"):SetValue(true)
+	end)
+	s.server:tick(0.1)
+	ok(s.G.GoingOnceSellList:IsVisible(), "shown once turned on")
+	noAddonErrors(s)
 end)
 
 ---------------------------------------------------------------------------------------------------------------

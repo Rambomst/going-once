@@ -1,12 +1,16 @@
 # Going Once
 
-A Buyout button on every row of the auction house list, for World of Warcraft: Forever.
+Buy and post in one click at the auction house, with the prices of every house you visit, for World of Warcraft:
+Forever.
 
 Buying from Blizzard's auction house means clicking an item, waiting for its auctions, picking one, then Buyout
 and a confirmation. Going Once adds a **Buy** column at the right of the browse list: hover a row, click its Buy
-button, and the cheapest one is yours.
+button, and the cheapest one is yours. It keeps the prices it sees, for your faction's auction house and the neutral
+one apart, shows them on item tooltips, and puts a **Post** list beside the Sell tab.
 
 ![The auction house browse list with Going Once's Buy column](docs/screenshots/buy-column.png)
+
+### Buying
 
 - **Gear and other single items:** resting the mouse on a row reads its auctions, and one click buys the cheapest
   at its buyout price. It asks for a second click when the cheapest now costs more than the list shows, or costs
@@ -19,8 +23,38 @@ button, and the cheapest one is yours.
 - **A chat line** after each purchase names the item and what you paid. If the auction house refuses a purchase,
   the chat says so.
 
-Every purchase needs a click: that is Blizzard's rule. The one thing Going Once does without a click is accept
-a trade good's price you clicked for, when it matches the list.
+### Prices
+
+- **A scan when the auction house opens** reads every item's cheapest price and how many are listed, in a few
+  seconds, at most every 15 minutes for each house. The line under the list says when it is scanning and how old
+  the prices are; click it to scan again. Hold Shift as you open the auction house to skip the scan.
+- **Your searches count too:** every search you make, and every row you rest the mouse on, updates the prices of
+  what it shows.
+- **Your faction's house and the neutral one are kept apart.** The auction houses of Booty Bay, Gadgetzan and
+  Everlook trade across factions and have prices of their own, and each ruleset has its own houses.
+- **Item tooltips** show the price at your faction's house and at the neutral one, how long ago it was seen and how
+  many were listed. Once there are three days of prices, a second line compares it with the usual price. Hold Shift
+  over a stack for the whole stack's price.
+
+### Selling
+
+- **The Post list** beside the Sell tab shows everything in your bags the auction house takes, most valuable first.
+  Rest the mouse on an item, then click Post: a trade good posts every one you carry at the cheapest price listed,
+  anything else one at a time.
+- With none listed, it posts at the last price seen at that house. With no price at all, set your own in the Sell
+  tab as before: right-click the item in your bags.
+- Below what a vendor pays, it asks for a second click. It posts for as long as the Sell tab's duration says.
+
+### Other addons
+
+Addons that read Auctionator's prices (SkillUp Forever, DisenchantBuddy, Syndicator and others) get Going Once's
+while Auctionator is not installed: the price at the auction house you are at, else at your faction's. Auctionator's
+shopping lists are not part of that, so those addons use their own way to search. With Auctionator installed,
+Going Once leaves its API to it. With Auctionator or AHDB installed, Going Once keeps the prices their scans find
+instead of scanning on its own.
+
+Every purchase and post needs a click: that is Blizzard's rule. The one thing Going Once does without a click is
+accept a trade good's price you clicked for, when it matches the list.
 
 ## Install
 
@@ -35,7 +69,10 @@ In Options, AddOns, Going Once, or type `/goingonce`:
 - **Buy trade goods on one click** (on): when the price matches the list, the first click buys.
 - **Second click for gear from** (50 gold): gear at this price or more needs a second click. Type any amount in
   gold, silver and copper; leave it at 0 to never ask. Gear that costs more than the list shows always asks.
-- **Chat line after buying** (on): the item and what you paid.
+- **Scan prices when the auction house opens** (on): with it off, the line under the list scans on a click.
+- **Auction prices in item tooltips** (on).
+- **Post list beside the Sell tab** (on).
+- **Chat lines** (on): after each purchase, post and scan.
 - **Saved trade good amounts:** Forget puts every trade good back to buying one at a time.
 
 ## "Internal auction error"
@@ -50,9 +87,9 @@ again.
 
 ## Bugs and ideas
 
-Report them as an [issue](https://github.com/Rambomst/going-once/issues). For a purchase that went wrong, type
-`/reload` after it and attach the `log` part of `WTF/Account/<account>/SavedVariables/GoingOnce.lua`: it lists the
-last 200 steps, from what was searched to every answer and error the auction house sent.
+Report them as an [issue](https://github.com/Rambomst/going-once/issues). For a purchase, post or scan that went
+wrong, type `/reload` after it and attach the `log` part of `WTF/Account/<account>/SavedVariables/GoingOnce.lua`: it
+lists the last 200 steps, from what was searched to every answer and error the auction house sent.
 
 ## Support
 
@@ -61,17 +98,22 @@ If Going Once saves you some clicks and you'd like to say thanks, you can
 
 ## Development
 
-Everything the addon runs is in `GoingOnce.lua`, plus the settings row template in `GoingOnce.xml`:
+The addon runs four files, plus the settings row template in `GoingOnce.xml`:
 
-- **Offers** (`Send`, `ReadItem`, `ReadCommodity`): reading a row's auctions, and what a read found.
-- **Hover** (`Rest`, `WatchPointer`): a row is read once the mouse rests on it. A sweep down the list, or a list
-  still scrolling under the mouse, reads nothing.
-- **Mute** (`Mute`, `Unmute`): Blizzard's list does not hear the refresh a hover read causes.
-- **Purchases** (`BuyItem`, `BuyCommodity`, `Confirm`, `GiveUp`): the one purchase in flight, from the click to
-  the auction house's answer.
-- **Slots**: a row's button in the Buy column, its label and tooltip (`Slot:State`).
-- **Settings**: the panel, `GoingOnceMoneyControlMixin` (the gold, silver and copper row) and
-  `GoingOnceButtonControlMixin` (the Forget button, lined up with the other controls).
+- `GoingOnce.lua`, the Buy column and what it shares:
+  - **Offers** (`Send`, `ReadItem`, `ReadCommodity`): reading a row's auctions, and what a read found.
+  - **Hover** (`Rest`, `WatchPointer`): a row is read once the mouse rests on it. A sweep down the list, or a list
+    still scrolling under the mouse, reads nothing.
+  - **Mute** (`Mute`, `Unmute`): Blizzard's list does not hear the refresh a hover read causes.
+  - **Purchases** (`BuyItem`, `BuyCommodity`, `Confirm`, `GiveUp`): the one purchase in flight, from the click to
+    the auction house's answer.
+  - **Slots**: a row's button in the Buy column, its label and tooltip (`Slot:State`).
+  - **Settings**: the panel, `GoingOnceMoneyControlMixin` (the gold, silver and copper row) and
+    `GoingOnceButtonControlMixin` (the Forget button, lined up with the other controls).
+- `Prices.lua`: the prices of each house (`GoingOncePrices`), the scan on open and its status line, and the prices
+  for other addons (`GoingOnceAPI`, and Auctionator's price calls when Auctionator is not installed).
+- `Tooltip.lua`: the price lines on item tooltips.
+- `Sell.lua`: the Post list and the one post in flight, from the click to the auction house's answer.
 
 The auction house rules it is built on:
 
@@ -100,6 +142,22 @@ The auction house rules it is built on:
   Once makes the scroll box a column narrower and Blizzard lays out the narrower table itself; the Buy column fills
   the space. Rows are followed with `hooksecurefunc` hooks on the list's table builder (`ArrangeCells`,
   `RemoveRow`), so Blizzard's own buying keeps running untainted.
+- A scan is an empty browse search paged to the end, as Auctionator's is: one row per item with its cheapest price
+  and how many are listed. Forever's full scan (`ReplicateItems`) is not used: it misses part of the trade goods'
+  auctions and every addon shares one every 15 minutes. Reads wait while a scan is out, and the scan's search waits
+  until the refresh of the last read has come, which it could otherwise take for its own first answer.
+- The house comes from the auctioneer as the auction house opens: Alliance or Horde at a faction house, no faction
+  at the neutral one. Prices are kept per region, ruleset and house.
+- `PostItem` and `PostCommodity` need a click. Before the weekly maintenance the server asks to confirm a post, and
+  Blizzard's dialog for that only confirms Blizzard's own sell frame's post, so while one of Going Once's posts is
+  out Blizzard's frame does not hear `AUCTION_HOUSE_POST_WARNING` and the Post button asks for a second click.
+
+### Prices for other addons
+
+`GoingOnceAPI.GetPrice(item, house)` takes an itemID or link, and `"Alliance"`, `"Horde"`, `"Neutral"` or nil (the
+open auction house, else the player's faction's). It returns the cheapest unit price seen in copper, when it was seen
+(server time) and how many were listed, or nil. `GoingOnceAPI.GetHouse()` names the house nil stands for, and
+`GoingOnceAPI.RegisterCallback(callback)` calls `callback()` after prices change.
 
 Lua is formatted with [StyLua](https://github.com/JohnnyMorganz/StyLua): run `stylua .`, which reads `.stylua.toml`.
 

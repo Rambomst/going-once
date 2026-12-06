@@ -1,4 +1,6 @@
--- Going Once: a Buyout button on every row of the auction house's browse list (WoW: Forever).
+-- Going Once: a Buyout button on every row of the auction house's browse list (WoW: Forever). This file holds the
+-- Buy column, the reads it shares with the Post list (Sell.lua) and the settings; Prices.lua keeps the prices every
+-- scan and read finds, Tooltip.lua shows them on items.
 --
 -- Forever runs the modern auction house. A browse row only carries the item and its lowest price, and buying
 -- gear needs an auction ID that only an item search returns; the server also only takes a bid on an auction
@@ -26,7 +28,7 @@
 -- So a row is read only once the mouse rests on it (Rest), and Blizzard's list does not hear the refresh a hover
 -- read causes (Mute).
 
-local ADDON = ...
+local ADDON, ns = ...
 
 -- How long the mouse rests on a row, or on its Buy button, before the row is read. Moving on, or the list
 -- scrolling, starts the wait again.
@@ -67,6 +69,9 @@ local DEFAULTS = {
 	confirmAbove = 50 * 10000,
 	autoConfirm = true,
 	announce = true,
+	scanOnOpen = true,
+	tooltipPrices = true,
+	sellList = true,
 }
 
 local db
@@ -255,16 +260,26 @@ local function Usable(offer)
 	return Known(offer) and offer.state == "ready" and (offer.commodity or offer.auctionID ~= nil)
 end
 
+-- An answer still worth pricing a post from. Unlike a bid, a price does not need the item's search to be the last.
+local function Fresh(offer)
+	return offer ~= nil and (offer.state == "ready" or offer.state == "none") and Now() - offer.readyAt < OFFER_SECONDS
+end
+
+-- A purchase, a post or a scan in flight: reads wait for it, so its answers are not mixed with theirs.
+local function Busy()
+	return purchase ~= nil or ns.posting ~= nil or ns.Scanning()
+end
+
 local function Forget(offer)
 	offer.state = nil
 	offer.auctionID = nil
 	offer.price = nil
 end
 
--- Reads go out only from the visible list, and never while a quote is open: Blizzard's buy dialog holds one
--- whenever it shows.
+-- Reads go out only from the visible browse list or Post list, and never while a quote is open: Blizzard's buy dialog
+-- holds one whenever it shows.
 local function ListReady()
-	if not browseList or not browseList:IsVisible() then
+	if not (browseList and browseList:IsVisible()) and not ns.SellShown() then
 		return false
 	end
 	local dialog = AuctionHouseFrame.BuyDialog
@@ -362,7 +377,7 @@ local function Send(offer, refresh)
 	offer.sentAt = Now()
 	offer.askedMore = nil
 	offer.refresh = refresh or nil
-	if purchase then
+	if Busy() then
 		queued = offer
 		Log("hold", offer.key)
 		Refresh(offer)
@@ -407,12 +422,30 @@ local function Send(offer, refresh)
 	Refresh(offer)
 end
 
+-- A read held back by a purchase, post or scan goes out once none is left.
+function ns.ReleaseQueued()
+	local waiting = queued
+	if waiting and waiting.state == "loading" and not Busy() then
+		queued = nil
+		Send(waiting, waiting.refresh)
+	end
+end
+
 local function ReadItem(offer)
 	local itemKey = offer.itemKey
-	local best, own, bidsOnly
+	-- lowest: the cheapest buyout of one, your own included, for posts and the prices kept.
+	local best, own, bidsOnly, lowest, listed = nil, nil, nil, nil, 0
 	for i = 1, C_AuctionHouse.GetNumItemSearchResults(itemKey) do
 		local result = C_AuctionHouse.GetItemSearchResultInfo(itemKey, i)
 		if result then
+			local quantity = math.max(result.quantity or 1, 1)
+			listed = listed + quantity
+			if result.buyoutAmount and result.buyoutAmount > 0 then
+				local unit = math.floor(result.buyoutAmount / quantity)
+				if not lowest or unit < lowest then
+					lowest = unit
+				end
+			end
 			if result.containsOwnerItem or result.containsAccountItem then
 				own = true
 			elseif not result.buyoutAmount or result.buyoutAmount == 0 then
@@ -428,6 +461,8 @@ local function ReadItem(offer)
 		return
 	end
 	offer.readyAt = Now()
+	offer.lowest = lowest
+	offer.listed = listed
 	if best then
 		offer.state = "ready"
 		offer.auctionID = best.auctionID
@@ -442,15 +477,20 @@ local function ReadItem(offer)
 		offer.reason = own and "own" or bidsOnly and "bids" or "gone"
 		Log("read", offer.key, "none", offer.reason)
 	end
+	ns.RecordRead(offer)
 	Refresh(offer)
 end
 
 local function ReadCommodity(offer)
 	local itemID = offer.itemKey.itemID
-	local tiers, available, own = {}, 0, false
+	local tiers, available, own, lowest, listed = {}, 0, false, nil, 0
 	for i = 1, C_AuctionHouse.GetNumCommoditySearchResults(itemID) do
 		local result = C_AuctionHouse.GetCommoditySearchResultInfo(itemID, i)
 		if result then
+			listed = listed + result.quantity
+			if result.quantity > 0 and (not lowest or result.unitPrice < lowest) then
+				lowest = result.unitPrice
+			end
 			-- The game skips your own units when it sells, cheapest first.
 			local quantity = result.quantity - (result.numOwnerItems or 0)
 			if quantity > 0 then
@@ -462,6 +502,8 @@ local function ReadCommodity(offer)
 	end
 	offer.tiers = tiers
 	offer.available = available
+	offer.lowest = lowest
+	offer.listed = listed
 	offer.full = C_AuctionHouse.HasFullCommoditySearchResults(itemID)
 	offer.readyAt = Now()
 	if available > 0 or not offer.full then
@@ -472,6 +514,9 @@ local function ReadCommodity(offer)
 		offer.reason = own and "own" or "gone"
 	end
 	Log("read", offer.key, "tiers", #tiers, "cheapest", tiers[1] and tiers[1].unitPrice, "available", available)
+	if offer.full then
+		ns.RecordRead(offer)
+	end
 	Refresh(offer)
 end
 
@@ -583,12 +628,7 @@ local function Finish(p)
 		-- A frame later: an error being handed out right now must not reach Blizzard's frame as well.
 		C_Timer.After(0, UnmuteErrors)
 	end
-	-- A read held back during the purchase goes out now.
-	local waiting = queued
-	if not purchase and waiting and waiting.state == "loading" then
-		queued = nil
-		Send(waiting, waiting.refresh)
-	end
+	ns.ReleaseQueued()
 end
 
 -- afterAll: the purchase was given up on and a chat line said so, so this one is always shown.
@@ -993,6 +1033,13 @@ function Slot:OnClick(mouseButton)
 		end
 		return
 	end
+	-- A click is worth more than the rest of a scan: what it found so far is kept.
+	if ns.Scanning() then
+		ns.StopScan("purchase")
+	end
+	if ns.posting then
+		return
+	end
 	if purchase and purchase.key ~= self.key then
 		if purchase.state ~= "quoted" then
 			return
@@ -1223,6 +1270,7 @@ function RefreshKey(key)
 			slot:Update()
 		end
 	end
+	ns.RefreshSellKey(key)
 end
 
 function Refresh(offer)
@@ -1230,6 +1278,7 @@ function Refresh(offer)
 end
 
 function RefreshAll()
+	ns.RefreshSell()
 	if not column or not column:IsVisible() then
 		return
 	end
@@ -1259,12 +1308,13 @@ local function OnItemSearch(itemKey)
 	end
 end
 
-local function OnBrowseSearch()
+local function OnBrowseSearch(name, query)
 	lastSearch = nil
 	freshBrowse = true
 	listenUntil = Now() + BROWSE_SETTLE
 	Unmute()
 	Log("browse search")
+	ns.OnBrowseQuery(name, query)
 end
 
 local function Hook(name, f)
@@ -1410,7 +1460,8 @@ local function SetUp()
 	browseList = browse.ItemList
 
 	MakeColumn(browseList)
-	pointer = CreateFrame("Frame", nil, column)
+	-- On the auction house frame, not the column: the Post list's rows rest the mouse with it while the column is hidden.
+	pointer = CreateFrame("Frame", nil, AuctionHouseFrame)
 	pointer:Hide()
 	pointer:SetScript("OnUpdate", WatchPointer)
 	if browseList.tableBuilder then
@@ -1461,9 +1512,15 @@ local function SetUp()
 	Hook("RefreshCommoditySearchResults", function(itemID)
 		OnItemSearch({ itemID = itemID })
 	end)
-	Hook("SendBrowseQuery", OnBrowseSearch)
-	Hook("SearchForFavorites", OnBrowseSearch)
-	Hook("SearchForItemKeys", OnBrowseSearch)
+	Hook("SendBrowseQuery", function(query)
+		OnBrowseSearch("SendBrowseQuery", query)
+	end)
+	Hook("SearchForFavorites", function()
+		OnBrowseSearch("SearchForFavorites")
+	end)
+	Hook("SearchForItemKeys", function()
+		OnBrowseSearch("SearchForItemKeys")
+	end)
 	Hook("ReplicateItems", function()
 		lastSearch = nil
 		Unmute()
@@ -1481,6 +1538,9 @@ local function SetUp()
 			Log("sent", name, Brief(...))
 		end)
 	end
+
+	ns.SetUpStatus()
+	ns.SetUpSell()
 end
 
 local function Reset()
@@ -1617,7 +1677,10 @@ local function RegisterSettings()
 			name,
 			DEFAULTS[key]
 		)
-		setting:SetValueChangedCallback(RefreshAll)
+		setting:SetValueChangedCallback(function()
+			RefreshAll()
+			ns.SettingsChanged()
+		end)
 		Settings.RegisterInitializer(category, Settings.CreateCheckboxInitializer(setting, nil, tooltip))
 	end
 
@@ -1647,7 +1710,25 @@ local function RegisterSettings()
 		)
 	)
 
-	Checkbox("announce", "Chat line after buying", "A chat line after every purchase with the item and the price paid.")
+	Checkbox(
+		"scanOnOpen",
+		"Scan prices when the auction house opens",
+		"Going Once reads every item's cheapest price and how many are listed, in a few seconds, at most every 15 minutes for each auction house. Hold Shift as you open it to skip. While Auctionator or AHDB is loaded, Going Once keeps the prices their scans find instead."
+	)
+
+	Checkbox(
+		"tooltipPrices",
+		"Auction prices in item tooltips",
+		"Your faction's auction house and the neutral one, each with how long ago the price was seen."
+	)
+
+	Checkbox(
+		"sellList",
+		"Post list beside the Sell tab",
+		"Everything in your bags the auction house takes, with a Post button: one click posts it at the cheapest price listed."
+	)
+
+	Checkbox("announce", "Chat lines", "A chat line after every purchase, post and scan, with the item and the price.")
 
 	Settings.RegisterInitializer(
 		category,
@@ -1684,6 +1765,43 @@ local function OpenSettings()
 	end
 end
 
+-- What Prices.lua, Tooltip.lua and Sell.lua share from this file.
+ns.Now = Now
+ns.KeyOf = KeyOf
+ns.Money = Money
+ns.Green = Green
+ns.Orange = Orange
+ns.Red = Red
+ns.Print = Print
+ns.Log = Log
+ns.ItemText = ItemText
+ns.ErrorText = ErrorText
+ns.offers = offers
+ns.Offer = Offer
+ns.Send = Send
+ns.Waiting = Waiting
+ns.Fresh = Fresh
+ns.Forget = Forget
+ns.Rest = Rest
+ns.Unhover = Unhover
+ns.REST_ROW = REST_ROW
+ns.REST_BUTTON = REST_BUTTON
+ns.CONFIRM_SECONDS = CONFIRM_SECONDS
+ns.SetLabel = function(button, text, fallback)
+	button:SetText(text)
+	if fallback and button:GetFontString():GetStringWidth() > button:GetWidth() - LABEL_MARGIN then
+		button:SetText(fallback)
+	end
+end
+ns.PurchaseInFlight = function()
+	return purchase ~= nil
+end
+-- When this addon's last read went out: the browse refresh it causes may come up to REFRESH_WINDOW later.
+ns.REFRESH_WINDOW = REFRESH_WINDOW
+ns.LastReadAt = function()
+	return ownSearchAt
+end
+
 ---------------------------------------------------------------------------------------------------------------
 -- Events
 ---------------------------------------------------------------------------------------------------------------
@@ -1702,6 +1820,8 @@ function handlers.ADDON_LOADED(name)
 		end
 		db.amounts = db.amounts or {}
 		db.log = db.log or {}
+		ns.db = db
+		ns.LoadPrices()
 		RegisterSettings()
 		if C_AddOns.IsAddOnLoaded("Blizzard_AuctionHouseUI") then
 			SetUp()
@@ -1735,10 +1855,17 @@ function handlers.AUCTION_HOUSE_BROWSE_RESULTS_UPDATED()
 	elseif Passed(ownSearchAt, REFRESH_WINDOW) then
 		listenUntil = nil
 	end
+	ns.OnBrowseResults()
+end
+
+-- The next page of a browse search: a scan's, or the list scrolled to its end.
+function handlers.AUCTION_HOUSE_BROWSE_RESULTS_ADDED(added)
+	ns.OnBrowseResults(added or {})
 end
 
 function handlers.AUCTION_HOUSE_BROWSE_FAILURE()
 	listenUntil = nil
+	ns.OnBrowseFailure()
 end
 
 local function ItemBought(auctionID)
@@ -1786,6 +1913,7 @@ end
 function handlers.AUCTION_HOUSE_SHOW_ERROR(code)
 	local p = purchase
 	Log("event error", code, p and p.key, p and p.state)
+	ns.OnAuctionError(code)
 	if errorsMuted then
 		if p and p.quiet and code == COPPER_ERROR then
 			return
@@ -1858,9 +1986,10 @@ function handlers.AUCTION_HOUSE_THROTTLED_SYSTEM_READY()
 	local p = purchase
 	if p and p.confirmWhenReady then
 		Confirm(p)
-	elseif queued then
+	elseif queued and not Busy() then
 		Send(queued, queued.refresh)
 	end
+	ns.OnThrottleReady()
 end
 
 function handlers.AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED()
@@ -1888,8 +2017,13 @@ function handlers.ADDON_ACTION_BLOCKED(addon, action)
 end
 handlers.ADDON_ACTION_FORBIDDEN = handlers.ADDON_ACTION_BLOCKED
 
+function handlers.AUCTION_HOUSE_SHOW()
+	ns.OnAuctionHouseShow()
+end
+
 function handlers.AUCTION_HOUSE_CLOSED()
 	Reset()
+	ns.OnAuctionHouseClosed()
 end
 
 function handlers.PLAYER_MONEY()

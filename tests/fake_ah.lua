@@ -27,6 +27,12 @@ Fake.keyOf = keyOf
 -- on Forever's server (all 4 such buyouts logged in game, 2026-11-15 to 18). self.errors counts the errors sent.
 -- spec.wonNotice: a bought auction also gets the "You won an auction" notification; spec.noCompletedEvent drops
 -- AUCTION_HOUSE_PURCHASE_COMPLETED.
+-- spec.browsePage: rows in each page of a browse search's answer (default: all at once); the rest come one page per
+-- RequestMoreBrowseResults, with AUCTION_HOUSE_BROWSE_RESULTS_ADDED. spec.browseLostPages: how many page requests
+-- go unanswered first.
+-- spec.bags: what bag 0 holds, slot by slot: { { itemID, count, name?, commodity?, bound?, vendor? } }. Posting
+-- takes from it and lists what it posts as your own. spec.postWarning: a post needs its confirmation, as before the
+-- weekly maintenance; spec.postError: the server takes no posts; spec.postRefuse: an error code a post is answered with.
 function Fake.install(sim, spec)
 	local self = setmetatable({}, Fake)
 	self.sim = sim
@@ -48,6 +54,12 @@ function Fake.install(sim, spec)
 	self.strayError = spec.strayError
 	self.wonNotice = spec.wonNotice
 	self.noCompletedEvent = spec.noCompletedEvent
+	self.browsePage = spec.browsePage
+	self.browseLostPages = spec.browseLostPages or 0
+	self.postWarning = spec.postWarning
+	self.postError = spec.postError
+	self.postRefuse = spec.postRefuse
+	self.nextAuctionID = 90000
 	self.items, self.commodities, self.info = {}, {}, {}
 	for _, item in ipairs(spec.items or {}) do
 		local itemKey =
@@ -60,6 +72,20 @@ function Fake.install(sim, spec)
 		c.itemKey = { itemID = c.itemID, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 }
 		self.commodities[c.itemID] = c
 		self.info[c.itemID] = { name = c.name, isCommodity = true, isEquipment = false }
+	end
+	self.bags = {}
+	for slot, b in ipairs(spec.bags or {}) do
+		self.bags[slot] = { itemID = b.itemID, count = b.count or 1, bound = b.bound }
+		local info = self.info[b.itemID]
+		if not info then
+			info = {
+				name = b.name or ("Item " .. b.itemID),
+				isCommodity = b.commodity == true,
+				isEquipment = not b.commodity,
+			}
+			self.info[b.itemID] = info
+		end
+		info.vendor = b.vendor or info.vendor
 	end
 
 	local impl = sim.impl
@@ -92,7 +118,20 @@ function Fake.install(sim, spec)
 			return nil
 		end
 		local stack = info.isCommodity and 20 or 1
-		return info.name, itemLink(itemID), 2, 20, 1, "Trade Goods", "Parts", stack, "", 134400, 100, 7, 0, 0
+		return info.name,
+			itemLink(itemID),
+			2,
+			20,
+			1,
+			"Trade Goods",
+			"Parts",
+			stack,
+			"",
+			134400,
+			info.vendor or 100,
+			7,
+			0,
+			0
 	end
 	impl["C_Item.GetItemInfoInstant"] = function(item)
 		local itemID = idOf(item)
@@ -131,7 +170,7 @@ function Fake.install(sim, spec)
 		return true
 	end)
 	api("HasFullBrowseResults", function()
-		return true
+		return not self.browseRest or #self.browseRest == 0
 	end)
 	api("GetItemKeyInfo", function(itemKey)
 		local info = itemKey and self.info[itemKey.itemID]
@@ -150,10 +189,61 @@ function Fake.install(sim, spec)
 		}
 	end)
 	api("SendBrowseQuery", function()
+		self.browseGen = (self.browseGen or 0) + 1
+		local gen = self.browseGen
 		self:after(function()
-			self.browse = self:browseResults()
+			if gen ~= self.browseGen then
+				return
+			end
+			local all = self:browseResults()
+			local first = self.browsePage or #all
+			self.browse, self.browseRest = {}, {}
+			for i, row in ipairs(all) do
+				local list = i <= first and self.browse or self.browseRest
+				list[#list + 1] = row
+			end
 			self:fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
 		end, self.browseAnswer)
+	end)
+	-- Favorites: the rows of the items spec.favorites names, answered as a browse search is.
+	api("SearchForFavorites", function()
+		self.browseGen = (self.browseGen or 0) + 1
+		local gen = self.browseGen
+		self:after(function()
+			if gen ~= self.browseGen then
+				return
+			end
+			self.browse, self.browseRest = {}, {}
+			local favorite = {}
+			for _, itemID in ipairs(spec.favorites or {}) do
+				favorite[itemID] = true
+			end
+			for _, row in ipairs(self:browseResults()) do
+				if favorite[row.itemKey.itemID] then
+					self.browse[#self.browse + 1] = row
+				end
+			end
+			self:fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+		end, self.browseAnswer)
+	end)
+	api("RequestMoreBrowseResults", function()
+		if self.browseLostPages > 0 then
+			self.browseLostPages = self.browseLostPages - 1
+			return
+		end
+		local gen = self.browseGen
+		self:after(function()
+			if gen ~= self.browseGen or not self.browseRest or #self.browseRest == 0 then
+				return
+			end
+			local added = {}
+			for _ = 1, math.min(self.browsePage or #self.browseRest, #self.browseRest) do
+				local row = table.remove(self.browseRest, 1)
+				self.browse[#self.browse + 1] = row
+				added[#added + 1] = row
+			end
+			self:fire("AUCTION_HOUSE_BROWSE_RESULTS_ADDED", added)
+		end)
 	end)
 	-- The client holds the results of the last browse search answered; an item search only refreshes its own row.
 	api("GetBrowseResults", function()
@@ -376,6 +466,176 @@ function Fake.install(sim, spec)
 		end
 		return math.max(0, 30 - (sim.time - self.quote.at))
 	end)
+
+	-- Bag 0, and what the auction house takes from it.
+	local function slotOf(location)
+		if type(location) ~= "table" or not location.GetBagAndSlot then
+			return nil
+		end
+		local bag, slot = location:GetBagAndSlot()
+		if bag == 0 and self.bags[slot] then
+			return self.bags[slot], slot
+		end
+	end
+	local function carried(itemID)
+		local n = 0
+		for _, b in pairs(self.bags) do
+			if b.itemID == itemID then
+				n = n + b.count
+			end
+		end
+		return n
+	end
+	impl["C_Container.GetContainerNumSlots"] = function(bag)
+		return bag == 0 and 16 or 0
+	end
+	impl["C_Container.GetContainerItemInfo"] = function(bag, slot)
+		local b = bag == 0 and self.bags[slot]
+		if not b then
+			return nil
+		end
+		return {
+			iconFileID = 134400,
+			stackCount = b.count,
+			isLocked = false,
+			quality = 2,
+			isReadable = false,
+			hasLoot = false,
+			hyperlink = itemLink(b.itemID),
+			isFiltered = false,
+			hasNoValue = false,
+			itemID = b.itemID,
+			isBound = b.bound == true,
+		}
+	end
+	impl["C_Item.DoesItemExist"] = function(location)
+		return slotOf(location) ~= nil
+	end
+	impl["C_Item.GetItemID"] = function(location)
+		local b = slotOf(location)
+		return b and b.itemID
+	end
+	impl["C_Item.GetStackCount"] = function(location)
+		local b = slotOf(location)
+		return b and b.count or 0
+	end
+	api("IsSellItemValid", function(location)
+		local b = slotOf(location)
+		return b ~= nil and not b.bound
+	end)
+	api("GetItemCommodityStatus", function(location)
+		local b = slotOf(location)
+		local status = sim.G.Enum.ItemCommodityStatus
+		if not b then
+			return status.Unknown
+		end
+		return self.info[b.itemID].isCommodity and status.Commodity or status.Item
+	end)
+	api("GetItemKeyFromItem", function(location)
+		local b = slotOf(location)
+		local item = b and self.items[keyOf({ itemID = b.itemID })]
+		return {
+			itemID = b.itemID,
+			itemLevel = item and item.itemKey.itemLevel or 0,
+			itemSuffix = 0,
+			battlePetSpeciesID = 0,
+		}
+	end)
+	api("GetAvailablePostCount", function(location)
+		local b = slotOf(location)
+		if not b then
+			return 0
+		end
+		return self.info[b.itemID].isCommodity and carried(b.itemID) or 1
+	end)
+	api("CalculateCommodityDeposit", function(itemID, duration, quantity)
+		return 10 * duration * quantity
+	end)
+	api("CalculateItemDeposit", function(location, duration, quantity)
+		return 50 * duration * quantity
+	end)
+
+	-- A post the server takes: out of the bags, onto the auction house as your own.
+	local function accept(itemID, quantity, unitPrice, deposit)
+		self:after(function()
+			local left = quantity
+			for slot = 16, 1, -1 do
+				local b = self.bags[slot]
+				if b and b.itemID == itemID and left > 0 then
+					local take = math.min(left, b.count)
+					b.count = b.count - take
+					left = left - take
+					if b.count == 0 then
+						self.bags[slot] = nil
+					end
+				end
+			end
+			self.money = self.money - deposit
+			self.nextAuctionID = self.nextAuctionID + 1
+			local info = self.info[itemID]
+			if info.isCommodity then
+				local c = self.commodities[itemID]
+				if not c then
+					c = { itemID = itemID, name = info.name, tiers = {} }
+					c.itemKey = { itemID = itemID, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 }
+					self.commodities[itemID] = c
+				end
+				c.tiers[#c.tiers + 1] = { unitPrice = unitPrice, quantity = quantity, own = quantity }
+				table.sort(c.tiers, function(a, b)
+					return a.unitPrice < b.unitPrice
+				end)
+			else
+				local key = keyOf({ itemID = itemID })
+				local item = self.items[key]
+				if not item then
+					item = { itemID = itemID, name = info.name, auctions = {} }
+					item.itemKey = { itemID = itemID, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 }
+					self.items[key] = item
+				end
+				item.auctions[#item.auctions + 1] = { id = self.nextAuctionID, buyout = unitPrice, own = true }
+			end
+			self:fire("AUCTION_HOUSE_AUCTION_CREATED", self.nextAuctionID)
+			self:fire("BAG_UPDATE_DELAYED")
+			self:fire("PLAYER_MONEY")
+		end)
+	end
+	local function post(confirming, location, duration, quantity, unitPrice)
+		local b = slotOf(location)
+		if not b or quantity > carried(b.itemID) then
+			return refuse(errors.ItemNotFound)
+		end
+		if self.postError then
+			self:after(function()
+				self:fire("AUCTION_HOUSE_POST_ERROR")
+			end)
+			return false
+		end
+		if self.postRefuse then
+			refuse(self.postRefuse)
+			return false
+		end
+		if self.postWarning and not confirming then
+			self:after(function()
+				self:fire("AUCTION_HOUSE_POST_WARNING")
+			end)
+			return true
+		end
+		local deposit = (self.info[b.itemID].isCommodity and 10 or 50) * duration * quantity
+		accept(b.itemID, quantity, unitPrice, deposit)
+		return false
+	end
+	api("PostCommodity", function(location, duration, quantity, unitPrice)
+		return post(false, location, duration, quantity, unitPrice)
+	end)
+	api("ConfirmPostCommodity", function(location, duration, quantity, unitPrice)
+		return post(true, location, duration, quantity, unitPrice)
+	end)
+	api("PostItem", function(location, duration, quantity, _, buyout)
+		return post(false, location, duration, quantity, buyout)
+	end)
+	api("ConfirmPostItem", function(location, duration, quantity, _, buyout)
+		return post(true, location, duration, quantity, buyout)
+	end)
 	return self
 end
 
@@ -457,6 +717,17 @@ function Fake:count(name)
 	local n = 0
 	for _, call in ipairs(self.calls) do
 		if call.name == name then
+			n = n + 1
+		end
+	end
+	return n
+end
+
+-- Calls of that name the addon made itself (Blizzard's own code runs untainted).
+function Fake:countOurs(name)
+	local n = 0
+	for _, call in ipairs(self.calls) do
+		if call.name == name and call.taint == "GoingOnce" then
 			n = n + 1
 		end
 	end

@@ -2,12 +2,13 @@
 
 Paste these into the project settings. The repository is the source of truth; edit here first.
 
-The live page matches this text since 2026-11-16 (v1.1.0). CurseForge's editor keeps the description as Markdown with
-its lines unwrapped, so change the sentences there rather than pasting the whole section over it.
+The live page has the v1.1.0 text (since 2026-11-16); the summary and description below are v1.3.0's, to paste when
+it is released. CurseForge's editor keeps the description as Markdown with its lines unwrapped, so change the
+sentences there rather than pasting the whole section over it.
 
 ## Summary
 
-A Buyout button on every row of the auction house list: hover, click, bought.
+Buy and post in one click, with auction prices in tooltips for your faction's house and the neutral one.
 
 ## Description
 
@@ -20,11 +21,23 @@ confirmation. **Going Once** adds a **Buy** column to Blizzard's browse list ins
   buy, remembered for each item. If the price went up, the button shows the total and waits for your second click.
 - **The tooltip** says what a click will do, and **a chat line** says what each purchase cost.
 
-Settings are in Options, AddOns, Going Once, or type **/goingonce**: buying trade goods on one click, the amount from
-which gear needs a second click (any amount in gold, silver and copper), and the chat line.
+It also keeps the prices it sees:
 
-Every purchase still takes a click, as Blizzard requires. Going Once works in Blizzard's own auction house window,
-alongside Auctionator.
+- **A scan when the auction house opens** reads every item's cheapest price and how many are listed, in a few
+  seconds, at most every 15 minutes. Hold Shift as you open it to skip.
+- **Your faction's auction house and the neutral one** (Booty Bay, Gadgetzan, Everlook) keep their prices apart.
+- **Item tooltips** show both, with how old the price is, how many are listed and how it compares with the last days.
+- **A Post list beside the Sell tab** shows what in your bags sells, most valuable first: rest the mouse on an item,
+  click Post, and it goes up at the cheapest price listed.
+- **Addons that read Auctionator's prices** keep working without Auctionator: SkillUp Forever, DisenchantBuddy,
+  Syndicator and others get Going Once's.
+
+Settings are in Options, AddOns, Going Once, or type **/goingonce**: buying trade goods on one click, the amount from
+which gear needs a second click (any amount in gold, silver and copper), the scan on open, tooltip prices, the Post
+list and the chat lines.
+
+Every purchase and post still takes a click, as Blizzard requires. Going Once works in Blizzard's own auction house
+window, alongside Auctionator or on its own.
 
 ---
 
