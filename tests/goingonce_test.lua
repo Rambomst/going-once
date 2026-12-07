@@ -382,6 +382,15 @@ function Session:sellFrames()
 	return out
 end
 
+-- The Post list's rows by name, top to bottom.
+function Session:sellNames()
+	local names = {}
+	for _, frame in ipairs(self:sellFrames()) do
+		names[#names + 1] = plain(frame.Name:GetText())
+	end
+	return table.concat(names, ", ")
+end
+
 function Session:postLabel(itemID)
 	return plain(self:sellRow(itemID).Post:GetText() or "")
 end
@@ -1872,15 +1881,25 @@ end
 test("the Post list shows what the auction house takes from your bags, most valuable first", function()
 	local s = selling()
 	ok(s.G.GoingOnceSellList:IsVisible(), "shown beside the Sell tab")
-	local names = {}
-	for _, frame in ipairs(s:sellFrames()) do
-		names[#names + 1] = plain(frame.Name:GetText())
-	end
-	eq(table.concat(names, ", "), "Test Sword x2, Minor Healing Potion x5, Linen Cloth x20", "rows")
+	eq(s:sellNames(), "Test Sword x2, Minor Healing Potion x5, Linen Cloth x20", "rows")
 	eq(plain(s:sellRow(118).Price:GetText()), "10s", "the potion's price from the scan")
 	s.sim:click(s.G.AuctionHouseFrame.BuyTab)
 	s.server:tick(0.2)
 	ok(not s.G.GoingOnceSellList:IsVisible(), "hidden on the Buy tab")
+	noAddonErrors(s)
+end)
+
+-- Patrick's Aquamarine and Dream Dust sat in his reagent bag and were missing from the list (2026-12-08).
+test("the Post list takes in the reagent bag, and a trade good's count adds up both bags", function()
+	local reagents = { { itemID = 2589, count = 19 }, { itemID = 7909, name = "Aquamarine", commodity = true } }
+	local s = selling({ spec = { reagentBag = reagents } })
+	eq(s:sellNames(), "Test Sword x2, Minor Healing Potion x5, Linen Cloth x39, Aquamarine", "rows")
+	s:hoverPost(2589)
+	s:clickPost(2589)
+	s:clickPost(2589)
+	eq(s.server:last("PostCommodity").args[3], 39, "posted every one from both bags")
+	s.server:tick(1)
+	eq(s:sellNames(), "Test Sword x2, Minor Healing Potion x5, Aquamarine", "the cloth left the list")
 	noAddonErrors(s)
 end)
 

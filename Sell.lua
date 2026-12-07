@@ -586,7 +586,8 @@ end
 -- item's data is still loading and the list needs another look.
 local function Gather()
 	local list, groups, waiting = {}, {}, false
-	for bag = 0, NUM_BAG_SLOTS or 4 do
+	-- By index through the reagent bag (5): NUM_BAG_SLOTS leaves it out, and so may NUM_TOTAL_EQUIPPED_BAG_SLOTS.
+	for bag = Enum.BagIndex.Backpack, Enum.BagIndex.ReagentBag do
 		for slotIndex = 1, C_Container.GetContainerNumSlots(bag) do
 			local info = C_Container.GetContainerItemInfo(bag, slotIndex)
 			if info and info.itemID then

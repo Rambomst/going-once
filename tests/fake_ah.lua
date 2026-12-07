@@ -32,9 +32,10 @@ Fake.keyOf = keyOf
 -- spec.browsePage: rows in each page of a browse search's answer (default: all at once); the rest come one page per
 -- RequestMoreBrowseResults, with AUCTION_HOUSE_BROWSE_RESULTS_ADDED. spec.browseLostPages: how many page requests
 -- go unanswered first.
--- spec.bags: what bag 0 holds, slot by slot: { { itemID, count, name?, commodity?, bound?, vendor? } }. Posting
--- takes from it and lists what it posts as your own. spec.postWarning: a post needs its confirmation, as before the
--- weekly maintenance; spec.postError: the server takes no posts; spec.postRefuse: an error code a post is answered with.
+-- spec.bags: what bag 0 holds, slot by slot: { { itemID, count, name?, commodity?, bound?, vendor? } };
+-- spec.reagentBag: the same for an equipped reagent bag (bag 5). Posting takes from them and lists what it posts as
+-- your own. spec.postWarning: a post needs its confirmation, as before the weekly maintenance; spec.postError: the
+-- server takes no posts; spec.postRefuse: an error code a post is answered with.
 function Fake.install(sim, spec)
 	local self = setmetatable({}, Fake)
 	self.sim = sim
@@ -75,20 +76,25 @@ function Fake.install(sim, spec)
 		self.commodities[c.itemID] = c
 		self.info[c.itemID] = { name = c.name, isCommodity = true, isEquipment = false }
 	end
-	self.bags = {}
-	for slot, b in ipairs(spec.bags or {}) do
-		self.bags[slot] = { itemID = b.itemID, count = b.count or 1, bound = b.bound }
-		local info = self.info[b.itemID]
-		if not info then
-			info = {
-				name = b.name or ("Item " .. b.itemID),
-				isCommodity = b.commodity == true,
-				isEquipment = not b.commodity,
-			}
-			self.info[b.itemID] = info
+	local function fill(list)
+		local bag = {}
+		for slot, b in ipairs(list) do
+			bag[slot] = { itemID = b.itemID, count = b.count or 1, bound = b.bound }
+			local info = self.info[b.itemID]
+			if not info then
+				info = {
+					name = b.name or ("Item " .. b.itemID),
+					isCommodity = b.commodity == true,
+					isEquipment = not b.commodity,
+				}
+				self.info[b.itemID] = info
+			end
+			info.vendor = b.vendor or info.vendor
 		end
-		info.vendor = b.vendor or info.vendor
+		return bag
 	end
+	-- Slot by slot, by bag ID.
+	self.bags = { [0] = fill(spec.bags or {}), [5] = spec.reagentBag and fill(spec.reagentBag) }
 
 	local impl = sim.impl
 	local function log(name, ...)
@@ -473,30 +479,30 @@ function Fake.install(sim, spec)
 		return math.max(0, 30 - (sim.time - self.quote.at))
 	end)
 
-	-- Bag 0, and what the auction house takes from it.
+	-- The bags, and what the auction house takes from them.
 	local function slotOf(location)
 		if type(location) ~= "table" or not location.GetBagAndSlot then
 			return nil
 		end
 		local bag, slot = location:GetBagAndSlot()
-		if bag == 0 and self.bags[slot] then
-			return self.bags[slot], slot
-		end
+		return self.bags[bag] and self.bags[bag][slot]
 	end
 	local function carried(itemID)
 		local n = 0
-		for _, b in pairs(self.bags) do
-			if b.itemID == itemID then
-				n = n + b.count
+		for _, bag in pairs(self.bags) do
+			for _, b in pairs(bag) do
+				if b.itemID == itemID then
+					n = n + b.count
+				end
 			end
 		end
 		return n
 	end
 	impl["C_Container.GetContainerNumSlots"] = function(bag)
-		return bag == 0 and 16 or 0
+		return self.bags[bag] and 16 or 0
 	end
 	impl["C_Container.GetContainerItemInfo"] = function(bag, slot)
-		local b = bag == 0 and self.bags[slot]
+		local b = self.bags[bag] and self.bags[bag][slot]
 		if not b then
 			return nil
 		end
@@ -565,14 +571,16 @@ function Fake.install(sim, spec)
 	local function accept(itemID, quantity, unitPrice, deposit)
 		self:after(function()
 			local left = quantity
-			for slot = 16, 1, -1 do
-				local b = self.bags[slot]
-				if b and b.itemID == itemID and left > 0 then
-					local take = math.min(left, b.count)
-					b.count = b.count - take
-					left = left - take
-					if b.count == 0 then
-						self.bags[slot] = nil
+			for _, bag in pairs(self.bags) do
+				for slot = 16, 1, -1 do
+					local b = bag[slot]
+					if b and b.itemID == itemID and left > 0 then
+						local take = math.min(left, b.count)
+						b.count = b.count - take
+						left = left - take
+						if b.count == 0 then
+							bag[slot] = nil
+						end
 					end
 				end
 			end

@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.3.1
+
+- **The Post list includes your reagent bag.** Gems, cloth, herbs and the other reagents kept there were missing from
+  it, and a trade good split between the reagent bag and your other bags showed only part of what you carry.
+
 ## v1.3.0
 
 - **Prices.** Opening the auction house scans every item's cheapest price and how many are listed, at most every 15
