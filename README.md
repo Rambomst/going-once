@@ -15,10 +15,9 @@ one apart, shows them on item tooltips, and puts a **Post** list beside the Sell
 - **Gear and other single items:** resting the mouse on a row reads its auctions, and one click buys the cheapest
   at its buyout price. It asks for a second click when the cheapest now costs more than the list shows, or costs
   at least an amount you choose (50 gold to start with).
-- **Several of one gear item:** right-click or Shift-click its button to choose how many; the button says `Buy 3`
-  and the next click buys them, cheapest first, with a bid for each. If the game takes only one bid per click, chat
-  says so once and the button counts down instead, `Buy (3)`, `Buy (2)`, a click each. If the auction house takes
-  only one bid per auction, a click buys one from a seller's stack at one price, and from other sellers as before.
+- **Several of one gear item:** right-click or Shift-click its button to choose how many. Blizzard takes gear one
+  purchase per click, so each click buys the next cheapest and the button counts down, `Buy (3)`, `Buy (2)`; its
+  tooltip gives about what the rest cost.
 - **Trade goods:** the button says `Buy`, or `Buy 20` for a stack. A click asks the auction house for the price.
   If every unit costs what the list shows, that click buys; if they cost more, the button shows the total and
   the next click buys. Right-click or Shift-click the button to choose how many to buy, remembered for each item.

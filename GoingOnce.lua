@@ -126,14 +126,13 @@ local late
 -- Gear waiting for a second click: { key, auctionID, untilTime }.
 local confirming
 local bought = {}
--- Gear bought several at a time: how many are still to buy, by item key. A click sends a bid for each, as PlaceBid
--- takes one auction; bidPerClick is set once the game refuses more than one bid from a click, and then the amount
--- counts down one click at a time.
+-- Gear bought several at a time: how many are still to buy, by item key. Each takes a click of its own: PlaceBid
+-- takes one auction, and Forever blocks a second one from the same click (ADDON_ACTION_BLOCKED, seen in game
+-- 2026-12-08).
 local batches = {}
-local bidPerClick = false
--- Set once the server refuses a second bid on one auction ID: a row of several (one seller's stack at one price, it
--- seems) then gets one bid per click, as its next auction's ID only comes with the next read.
-local oneBidPerAuction = false
+-- The restricted auction call this addon is making, if any. Forever reports a refused one inside the call and names
+-- it "UNKNOWN()" (2026-12-08), so ADDON_ACTION_BLOCKED goes by this instead.
+local calling
 -- Set when a new browse search starts, so its results may scroll the list to the top.
 local freshBrowse = false
 -- How far down the list is scrolled (0 to 1), what that was before the frame at scrollAt, and when it last moved.
@@ -488,8 +487,7 @@ local function ReadItem(offer)
 	-- lowest: the cheapest buyout of one, your own included, for posts and the prices kept. A row can hold several
 	-- auctions at one price (its quantity), and its buyout is one item's: Blizzard's sell frame prices a post from
 	-- it per item, and its Buyout button bids exactly that for one.
-	-- buyable: others' auctions with a buyout, cheapest first, for buying several at once.
-	local best, own, bidsOnly, lowest, listed, listings, buyable = nil, nil, nil, nil, 0, {}, {}
+	local best, own, bidsOnly, lowest, listed, listings = nil, nil, nil, nil, 0, {}
 	for i = 1, C_AuctionHouse.GetNumItemSearchResults(itemKey) do
 		local result = C_AuctionHouse.GetItemSearchResultInfo(itemKey, i)
 		if result then
@@ -507,18 +505,11 @@ local function ReadItem(offer)
 				own = true
 			elseif not buyout or buyout == 0 then
 				bidsOnly = true
-			else
-				buyable[#buyable + 1] = { auctionID = result.auctionID, price = buyout, quantity = quantity }
-				if not best or buyout < best.buyoutAmount then
-					best = result
-				end
+			elseif not best or buyout < best.buyoutAmount then
+				best = result
 			end
 		end
 	end
-	table.sort(buyable, function(a, b)
-		return a.price < b.price
-	end)
-	offer.buyable = buyable
 	if not best and not offer.askedMore and not purchase and not C_AuctionHouse.HasFullItemSearchResults(itemKey) then
 		offer.askedMore = true
 		C_AuctionHouse.RequestMoreItemSearchResults(itemKey)
@@ -702,35 +693,15 @@ local function Finish(p)
 	ns.ReleaseQueued()
 end
 
--- How many of a gear purchase's bids were won, and for how much. The completed event and the "You won" notice can
--- both come for one bid, so each kind is counted apart and the larger count stands.
-local function Won(p)
-	local won, spent = 0, 0
-	for auctionID, asked in pairs(p.asked) do
-		local n = math.min(asked, math.max(p.completed[auctionID] or 0, p.noticed[auctionID] or 0))
-		won = won + n
-		spent = spent + n * p.prices[auctionID]
-	end
-	return won, spent
-end
-
--- afterAll: the purchase was given up on and a chat line said so, so this one is always shown. For gear, `won` and
--- `spent` say how many of its bids that is, and for how much.
-local function Announce(p, afterAll, won, spent)
+-- afterAll: the purchase was given up on and a chat line said so, so this one is always shown.
+local function Announce(p, afterAll)
 	if not db.announce and not afterAll then
 		return
 	end
 	local item = ItemText(p.offer.itemKey, p.offer.link)
 	local text
 	if p.kind == "item" then
-		local asked = #p.bids
-		if afterAll or asked == 1 then
-			text = string.format("bought %s for %s", item, Money(spent))
-		elseif won < asked then
-			text = string.format("bought %d of %d %s for %s", won, asked, item, Money(spent))
-		else
-			text = string.format("bought %d %s for %s", won, item, Money(spent))
-		end
+		text = string.format("bought %s for %s", item, Money(p.price))
 	else
 		text = string.format("bought %d %s for %s (%s each)", p.quantity, item, Money(p.totalPrice), Money(p.unitPrice))
 	end
@@ -745,15 +716,10 @@ end
 local function Succeed(p)
 	Log("bought", p.key)
 	Finish(p)
-	if p.kind == "item" then
-		local won, spent = Won(p)
-		Announce(p, false, won, spent)
-		local left = batches[p.key]
-		if left then
-			batches[p.key] = left > won and left - won or nil
-		end
-	else
-		Announce(p)
+	Announce(p)
+	local left = p.kind == "item" and batches[p.key]
+	if left then
+		batches[p.key] = left > 1 and left - 1 or nil
 	end
 	if p.kind == "commodity" and p.quantity == 1 and db.announce and not db.amountTip then
 		db.amountTip = true
@@ -794,31 +760,8 @@ local function Refused(p, code)
 	Fail(p, "the auction house refused that purchase (" .. ErrorText(code) .. "). Nothing was bought.")
 end
 
--- Ends a gear purchase once each of its bids is won or failed.
-local function Settle(p)
-	local won = Won(p)
-	if won + p.failed < #p.bids then
-		return
-	end
-	if won > 0 then
-		Succeed(p)
-	elseif p.bidError then
-		Refused(p, p.bidError)
-	else
-		Fail(p, "none of those bids went through. Nothing was bought.")
-	end
-end
-
 -- No answer of its own came in time. A quote never buys anything, but a bid or confirm that went out still may.
 local function GiveUp(p)
-	if p.kind == "item" and #p.bids > 1 and Won(p) > 0 then
-		-- What was won is announced; the other bids may still be answered.
-		late = p
-		p.lateUntil = Now() + LATE_SECONDS
-		Succeed(p)
-		Print("the other bids have no answer yet: check your mail before buying more.")
-		return
-	end
 	if p.state ~= "buying" then
 		if p.errorCode then
 			Refused(p, p.errorCode)
@@ -858,30 +801,11 @@ local function Timeout(p, seconds)
 	end)
 end
 
--- For gear, `auctionID` and `kind` ("completed" or "noticed") name the answer that came.
-local function BoughtAfterAll(auctionID, kind)
+local function BoughtAfterAll()
 	local p = late
-	if p.kind ~= "item" then
-		late = nil
-		Log("bought after all", p.key)
-		Announce(p, true)
-		return
-	end
-	local before = Won(p)
-	p[kind][auctionID] = (p[kind][auctionID] or 0) + 1
-	local won = Won(p)
-	if won == before then
-		return
-	end
-	if won >= #p.bids then
-		late = nil
-	end
+	late = nil
 	Log("bought after all", p.key)
-	Announce(p, true, 1, p.prices[auctionID])
-	local left = batches[p.key]
-	if left then
-		batches[p.key] = left > 1 and left - 1 or nil
-	end
+	Announce(p, true)
 end
 
 -- Whether the given-up purchase is still waiting for an answer of this kind.
@@ -933,38 +857,11 @@ local function Confirm(p)
 	p.confirmWhenReady = nil
 	p.errorCode = nil
 	Log("confirm", p.itemID, "x" .. p.quantity, "total", p.totalPrice, p.auto and "auto" or "click")
+	calling = "ConfirmCommoditiesPurchase"
 	C_AuctionHouse.ConfirmCommoditiesPurchase(p.itemID, p.quantity)
+	calling = nil
 	Timeout(p, PURCHASE_TIMEOUT)
 	Refresh(p.offer)
-end
-
--- The cheapest `amount` of a gear read's auctions, others' only, as bids and their total. A row of several at one
--- price takes a bid for each, on its auction ID: Blizzard's Buyout bids that ID for one of them. With
--- oneBidPerAuction such a row takes one, and the click stops there rather than buy dearer ones past it.
-local function Bids(offer, amount)
-	local bids, total = {}, 0
-	for _, row in ipairs(offer and offer.buyable or {}) do
-		for _ = 1, oneBidPerAuction and 1 or row.quantity do
-			if #bids == amount then
-				return bids, total
-			end
-			bids[#bids + 1] = { auctionID = row.auctionID, price = row.price }
-			total = total + row.price
-		end
-		if oneBidPerAuction and row.quantity > 1 then
-			break
-		end
-	end
-	return bids, total
-end
-
--- How many of a gear read's auctions are others' with a buyout.
-local function ForSale(offer)
-	local count = 0
-	for _, row in ipairs(offer and offer.buyable or {}) do
-		count = count + row.quantity
-	end
-	return count
 end
 
 local function BuyItem(slot)
@@ -975,30 +872,16 @@ local function BuyItem(slot)
 		end
 		return
 	end
-	local left = batches[offer.key]
-	local bids, total
-	if left and left > 1 and not bidPerClick then
-		bids, total = Bids(offer, left)
-	else
-		bids, total = { { auctionID = offer.auctionID, price = offer.price } }, offer.price
-	end
-	if total > GetMoney() then
+	if offer.price > GetMoney() then
 		return
 	end
-	local wantsConfirm = offer.price > slot.rowData.minPrice or Expensive(total)
+	local wantsConfirm = offer.price > slot.rowData.minPrice or Expensive(offer.price)
 	local confirmed = confirming
 		and confirming.key == offer.key
 		and confirming.auctionID == offer.auctionID
-		and confirming.total == total
 		and Now() < confirming.untilTime
 	if wantsConfirm and not confirmed then
-		local mine = {
-			key = offer.key,
-			auctionID = offer.auctionID,
-			total = total,
-			count = #bids,
-			untilTime = Now() + CONFIRM_SECONDS,
-		}
+		local mine = { key = offer.key, auctionID = offer.auctionID, untilTime = Now() + CONFIRM_SECONDS }
 		confirming = mine
 		C_Timer.After(CONFIRM_SECONDS, function()
 			if confirming == mine then
@@ -1010,41 +893,21 @@ local function BuyItem(slot)
 		return
 	end
 	confirming = nil
-	-- asked, prices, completed and noticed are by auction ID: a row of several at one price gets several bids.
 	local p = {
 		kind = "item",
 		key = offer.key,
 		offer = offer,
 		auctionID = offer.auctionID,
 		price = offer.price,
-		bids = bids,
-		asked = {},
-		prices = {},
-		completed = {},
-		noticed = {},
-		failed = 0,
 		state = "buying",
 	}
-	for _, bid in ipairs(bids) do
-		p.asked[bid.auctionID] = (p.asked[bid.auctionID] or 0) + 1
-		p.prices[bid.auctionID] = bid.price
-		p.repeated = p.repeated or p.asked[bid.auctionID] > 1
-		if bid.price % 100 ~= 0 then
-			p.quiet = true
-		end
-	end
 	purchase = p
-	if #bids == 1 then
-		Log("bid", p.key, "auction", p.auctionID, "buyout", p.price, "last search", lastSearch)
-	else
-		Log("bids", p.key, "x" .. #bids, "total", total, "first", p.auctionID, "last search", lastSearch)
-	end
-	if p.quiet then
+	Log("bid", p.key, "auction", p.auctionID, "buyout", p.price, "last search", lastSearch)
+	if p.price % 100 ~= 0 then
+		p.quiet = true
 		MuteErrors()
 	end
-	for _, bid in ipairs(bids) do
-		C_AuctionHouse.PlaceBid(bid.auctionID, bid.price)
-	end
+	C_AuctionHouse.PlaceBid(p.auctionID, p.price)
 	Timeout(p, PURCHASE_TIMEOUT)
 	Refresh(offer)
 end
@@ -1148,9 +1011,9 @@ local function AskAmount(slot)
 	GameTooltip_SetTitle(GameTooltip, "How many to buy")
 	GameTooltip_AddNormalLine(
 		GameTooltip,
-		not gearKey and "Type an amount and press Enter. It is kept for this item."
-			or bidPerClick and "Type an amount and press Enter. Gear goes one per click, cheapest first, and the button counts down."
-			or "Type an amount and press Enter. The next click buys that many, cheapest first.",
+		gearKey
+				and "Type an amount and press Enter. Gear goes one per click, cheapest first, and the button counts down."
+			or "Type an amount and press Enter. It is kept for this item.",
 		true
 	)
 	GameTooltip:Show()
@@ -1280,32 +1143,28 @@ local BOUGHT = Green("Bought")
 local BUY_ANYWAY = Orange("Buy")
 local CHOOSE_AMOUNT = HIGHLIGHT_FONT_COLOR:WrapTextInColorCode("Right-click or Shift-click to choose how many.")
 
--- A gear tooltip's last lines: what a chosen amount buys, and how to choose one.
+-- The cheapest `amount` of a gear read's listings, your own left out: their total, and whether there were that many.
+local function EstimateGear(offer, amount)
+	local total, left = 0, amount
+	for _, listing in ipairs(offer and offer.listings or {}) do
+		if not listing.own then
+			local take = math.min(left, listing.quantity)
+			total = total + take * listing.price
+			left = left - take
+			if left == 0 then
+				return total, true
+			end
+		end
+	end
+	return total, false
+end
+
+-- A gear tooltip's last lines: how many of a batch are left to buy, and how to choose that.
 local function AddBatchLines(tip, offer, left)
 	if left then
-		local bids, total = Bids(offer, left)
-		local read = offer and Usable(offer)
-		if bidPerClick then
-			tip[#tip + 1] = read
-					and #bids == left
-					and string.format("Buying %d, one per click: %s in all.", left, Money(total))
-				or string.format("Buying %d, one per click.", left)
-		elseif not read or #bids >= left then
-			if left > 1 then
-				tip[#tip + 1] = read
-						and string.format("Buys %d on one click, cheapest first: %s in all.", left, Money(total))
-					or string.format("Buys %d on one click, cheapest first.", left)
-			end
-		elseif ForSale(offer) < left then
-			tip[#tip + 1] = Orange(string.format("Only %d for sale.", ForSale(offer)))
-				.. string.format(" This click buys %d, %s.", #bids, Money(total))
-		else
-			tip[#tip + 1] = string.format(
-				"This click buys %d, %s; the rest of a seller's stack take a click each.",
-				#bids,
-				Money(total)
-			)
-		end
+		local total, enough = EstimateGear(offer, left)
+		tip[#tip + 1] = enough and string.format("Buying %d, one per click: about %s in all.", left, Money(total))
+			or string.format("Buying %d, one per click.", left)
 	end
 	tip[#tip + 1] = CHOOSE_AMOUNT
 end
@@ -1403,17 +1262,7 @@ function Slot:State(tip)
 	end
 
 	local left = batches[key]
-	local buy = "Buy"
-	if left then
-		-- "Buy 3" when the next click buys all three, "Buy (3)" while they take more than one click.
-		local now = left
-		if bidPerClick then
-			now = 1
-		elseif offer and Usable(offer) then
-			now = #(Bids(offer, left))
-		end
-		buy = left > 1 and now >= left and ("Buy " .. left) or ("Buy (" .. left .. ")")
-	end
+	local buy = left and ("Buy (" .. left .. ")") or "Buy"
 	if p then
 		if tip then
 			tip[1] = "Buying..."
@@ -1428,14 +1277,10 @@ function Slot:State(tip)
 	end
 	if offer and Usable(offer) then
 		local price = offer.price
-		local total = price
-		if left and left > 1 and not bidPerClick then
-			total = select(2, Bids(offer, left))
-		end
 		if tip then
 			tip[1] = "Cheapest: " .. Money(price) .. "."
 		end
-		if total > money then
+		if price > money then
 			if tip then
 				tip[2] = Red("You don't have enough gold.")
 			end
@@ -1443,17 +1288,9 @@ function Slot:State(tip)
 		end
 		if confirming and confirming.key == key and confirming.auctionID == offer.auctionID then
 			if tip then
-				tip[2] = Orange(
-					confirming.count > 1
-							and string.format(
-								"Click again to buy %d for %s.",
-								confirming.count,
-								Money(confirming.total)
-							)
-						or ("Click again to buy for " .. Money(confirming.total) .. ".")
-				)
+				tip[2] = Orange("Click again to buy for " .. Money(price) .. ".")
 			end
-			return Orange(Money(confirming.total)), true, Orange("Confirm")
+			return Orange(Money(price)), true, Orange("Confirm")
 		end
 		if price > row.minPrice then
 			if tip then
@@ -1463,7 +1300,7 @@ function Slot:State(tip)
 			return BUY_ANYWAY, true
 		end
 		if tip then
-			if Expensive(total) then
+			if Expensive(price) then
 				tip[2] = "Click twice to buy (" .. Money(db.confirmAbove) .. " or more)."
 			else
 				tip[2] = Green("Click to buy.")
@@ -2108,8 +1945,6 @@ function handlers.ADDON_LOADED(name)
 		end
 		db.amounts = db.amounts or {}
 		db.log = db.log or {}
-		bidPerClick = db.bidPerClick == true
-		oneBidPerAuction = db.oneBidPerAuction == true
 		ns.db = db
 		ns.LoadPrices()
 		RegisterSettings()
@@ -2158,27 +1993,25 @@ function handlers.AUCTION_HOUSE_BROWSE_FAILURE()
 	ns.OnBrowseFailure()
 end
 
--- kind: "completed" for the event, "noticed" for the "You won an auction" line (see Won).
-local function ItemBought(auctionID, kind)
+local function ItemBought(auctionID)
 	local p = purchase
-	if p and p.kind == "item" and p.asked[auctionID] then
-		p[kind][auctionID] = (p[kind][auctionID] or 0) + 1
-		Settle(p)
-	elseif Late("item") and late.asked[auctionID] then
-		BoughtAfterAll(auctionID, kind)
+	if p and p.kind == "item" and p.auctionID == auctionID then
+		Succeed(p)
+	elseif Late("item") and late.auctionID == auctionID then
+		BoughtAfterAll()
 	end
 end
 
 function handlers.AUCTION_HOUSE_PURCHASE_COMPLETED(auctionID)
 	Log("event purchase completed", auctionID)
-	ItemBought(auctionID, "completed")
+	ItemBought(auctionID)
 end
 
 -- The "You won an auction" line; it names the auction, so it settles a bid as surely as the event above.
 function handlers.AUCTION_HOUSE_SHOW_FORMATTED_NOTIFICATION(notification, _, auctionID)
 	Log("event notification", notification, auctionID)
 	if notification == Enum.AuctionHouseNotification.AuctionWon and auctionID then
-		ItemBought(auctionID, "noticed")
+		ItemBought(auctionID)
 	end
 end
 
@@ -2216,23 +2049,7 @@ function handlers.AUCTION_HOUSE_SHOW_ERROR(code)
 		return
 	end
 	if p.kind == "item" and BID_ERRORS[code] then
-		if #p.bids == 1 then
-			Refused(p, code)
-		else
-			-- One of several bids failed; which one, the error does not say. Gone when a row got more than one bid:
-			-- the auction its ID named was sold to the first.
-			local gone = code == Enum.AuctionHouseError.ItemNotFound or code == Enum.AuctionHouseError.ItemNotAvailable
-			if gone and p.repeated and not oneBidPerAuction then
-				oneBidPerAuction = true
-				db.oneBidPerAuction = true
-				Print(
-					"the auction house takes one bid on each auction, so a click now buys one from each seller's stack."
-				)
-			end
-			p.failed = p.failed + 1
-			p.bidError = code
-			Settle(p)
-		end
+		Refused(p, code)
 		return
 	end
 	p.errorCode = code
@@ -2300,22 +2117,8 @@ function handlers.AUCTION_HOUSE_THROTTLED_SYSTEM_READY()
 	ns.OnThrottleReady()
 end
 
--- A bid that never left the client: the rest of a gear amount goes one click at a time for this session.
-local function BidDropped(p)
-	bidPerClick = true
-	p.failed = p.failed + 1
-	Settle(p)
-	RefreshAll()
-end
-
 function handlers.AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED()
 	Log("event message dropped")
-	local p = purchase
-	-- Reads wait while a purchase is out, so what was dropped is one of its bids.
-	if p and p.kind == "item" and #p.bids > 1 then
-		BidDropped(p)
-		return
-	end
 	local slot = hovered
 	local offer = slot and slot.key and offers[slot.key]
 	if offer and offer.state == "loading" then
@@ -2326,25 +2129,9 @@ end
 -- If the client ever wants a click for the confirm, fall back to the Confirm button for good. The refused call
 -- never reached the server, so the quote is still open for that click.
 function handlers.ADDON_ACTION_BLOCKED(addon, action)
-	if addon ~= ADDON then
-		return
-	end
-	-- More than one bid from a click refused: amounts of gear count down one click at a time from now on.
-	if tostring(action):find("PlaceBid", 1, true) then
-		Log("blocked", action)
-		if not db.bidPerClick then
-			db.bidPerClick = true
-			Print("the game takes one gear purchase per click, so a chosen amount now counts down one click at a time.")
-		end
-		local p = purchase
-		if p and p.kind == "item" and #p.bids > 1 then
-			BidDropped(p)
-		else
-			bidPerClick = true
-		end
-		return
-	end
-	if not tostring(action):find("ConfirmCommoditiesPurchase", 1, true) then
+	local confirm = calling == "ConfirmCommoditiesPurchase"
+		or tostring(action):find("ConfirmCommoditiesPurchase", 1, true)
+	if addon ~= ADDON or not confirm then
 		return
 	end
 	Log("blocked", action)

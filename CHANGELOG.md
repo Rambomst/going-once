@@ -8,9 +8,9 @@
   Post posts at the cheapest instead.
 - **A setting for it:** "Post above a few cheap listings" (on). Off, Post uses the cheapest, the row's price turns
   orange, the tooltips warn that it may sell for more, and the right-click posts above the jump.
-- **Buy several of one gear item on one click.** Right-click or Shift-click its Buy button to choose how many, as
-  for trade goods, and the next click buys them, cheapest first, with a bid for each. Where the game or the auction
-  house takes fewer bids at once, chat says so and the button counts down instead, a click each.
+- **Buy several of one gear item.** Right-click or Shift-click its Buy button to choose how many, as for trade
+  goods. Blizzard takes gear one purchase per click, so each click buys the next cheapest and the button counts
+  down: `Buy (3)`, `Buy (2)`. Its tooltip gives about what the rest cost.
 - **Junk stays off the Post list.** The new setting "Hide junk in the Post list" (on) keeps gray items off it, since
   a vendor buys them.
 
