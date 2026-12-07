@@ -2,9 +2,9 @@
 
 Paste these into the project settings. The repository is the source of truth; edit here first.
 
-The live description has the v1.3.0 text below (since 2026-12-07); the live summary is still v1.1.0's. CurseForge's
-description editor is a Markdown source box that keeps each paragraph and list item on one line: clear it and type
-the section below with its lines unwrapped, rather than pasting the wrapped text over it.
+The project has the v1.3.0 summary and description below (saved 2026-12-07). CurseForge's description editor is a
+Markdown source box that keeps each paragraph and list item on one line: clear it and type the section below with its
+lines unwrapped, rather than pasting the wrapped text over it.
 
 ## Summary
 
@@ -71,3 +71,9 @@ Upload them in the Media tab (drag the files in), with these titles and descript
 
 Still wanted, without other players' names in view: a trade good set to buy 25 with its tooltip, the chat line
 after a purchase, and the settings page.
+
+## Wago Addons
+
+https://addons.wago.io/addons/going-once has the same summary and description (saved 2026-12-07). They are in its
+Settings, General: the description is a Markdown code editor with Write and Preview tabs (type each line, Enter
+between lines), saved with Save changes. Wago keeps the badge's HTML as typed.
