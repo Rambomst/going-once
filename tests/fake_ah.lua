@@ -15,7 +15,9 @@ local function keyOf(itemKey)
 end
 Fake.keyOf = keyOf
 
--- spec.items: { { itemID, name, itemLevel?, auctions = { { id, buyout?, own?, account? } } } }
+-- spec.items: { { itemID, name, itemLevel?, auctions = { { id, buyout?, own?, account?, quantity? } } } }. An
+-- auction with a quantity is several items at one price in one row, as Forever lists them (330 Red Mageweave Bags in
+-- 12 rows, 2026-12-07): its buyout is one item's, and a bid buys one.
 -- spec.commodities: { { itemID, name, tiers = { { unitPrice, quantity, own? } } } }
 -- spec.browseRefreshOnSearch: every item search also refreshes the browse results, as Forever's server does;
 -- spec.browseRefreshDelay: seconds after the search's answer that the refresh comes (default: with the answer).
@@ -319,7 +321,7 @@ function Fake.install(sim, spec)
 			totalNumberOfOwners = 1,
 			timeLeft = 0,
 			auctionID = a.id,
-			quantity = 1,
+			quantity = a.quantity or 1,
 			containsOwnerItem = a.own == true,
 			containsAccountItem = a.account == true,
 			containsSocketedItem = false,
@@ -398,7 +400,11 @@ function Fake.install(sim, spec)
 					if amount % 100 ~= 0 then
 						refuse(errors.DatabaseError)
 					end
-					table.remove(item.auctions, i)
+					if (a.quantity or 1) > 1 then
+						a.quantity = a.quantity - 1
+					else
+						table.remove(item.auctions, i)
+					end
 					self.money = self.money - amount
 					local events = {}
 					if not self.noCompletedEvent then
@@ -655,7 +661,7 @@ function Fake:browseResults()
 	for _, item in pairs(self.items) do
 		local minPrice, own, total = nil, false, 0
 		for _, a in ipairs(item.auctions) do
-			total = total + 1
+			total = total + (a.quantity or 1)
 			own = own or a.own == true
 			local price = a.buyout or a.bid
 			if price and (not minPrice or price < minPrice) then

@@ -64,6 +64,10 @@ local COLUMN_WIDTH = BUTTON_WIDTH + 8
 local HEADER_OVERLAP = 2
 local LABEL_MARGIN = 12
 local LOG_SIZE = 200
+-- How many of the cheapest listings a read keeps to show.
+local LISTINGS = 8
+-- How long after one of this addon's reads a scan sends no page: a click to buy or post what it priced may follow.
+local READ_HOLD = 3
 
 local DEFAULTS = {
 	confirmAbove = 50 * 10000,
@@ -265,9 +269,11 @@ local function Fresh(offer)
 	return offer ~= nil and (offer.state == "ready" or offer.state == "none") and Now() - offer.readyAt < OFFER_SECONDS
 end
 
--- A purchase, a post or a scan in flight: reads wait for it, so its answers are not mixed with theirs.
+-- A purchase or post in flight, or a scan's first answer on its way (a read's browse refresh could pass for it):
+-- reads wait for it, so its answers are not mixed with theirs. The rest of a scan waits for the player instead
+-- (ns.PlayerBusy).
 local function Busy()
-	return purchase ~= nil or ns.posting ~= nil or ns.Scanning()
+	return purchase ~= nil or ns.posting ~= nil or ns.ScanStarting()
 end
 
 local function Forget(offer)
@@ -422,7 +428,7 @@ local function Send(offer, refresh)
 	Refresh(offer)
 end
 
--- A read held back by a purchase, post or scan goes out once none is left.
+-- A read held back by a purchase, a post or a scan's first answer goes out once none is left.
 function ns.ReleaseQueued()
 	local waiting = queued
 	if waiting and waiting.state == "loading" and not Busy() then
@@ -431,26 +437,41 @@ function ns.ReleaseQueued()
 	end
 end
 
+-- The cheapest of a read's listings, cheapest first, for the Post list's tooltip.
+local function Cheapest(listings)
+	table.sort(listings, function(a, b)
+		return a.price < b.price
+	end)
+	for i = #listings, LISTINGS + 1, -1 do
+		listings[i] = nil
+	end
+	return listings
+end
+
 local function ReadItem(offer)
 	local itemKey = offer.itemKey
-	-- lowest: the cheapest buyout of one, your own included, for posts and the prices kept.
-	local best, own, bidsOnly, lowest, listed = nil, nil, nil, nil, 0
+	-- lowest: the cheapest buyout of one, your own included, for posts and the prices kept. A row can hold several
+	-- auctions at one price (its quantity), and its buyout is one item's: Blizzard's sell frame prices a post from
+	-- it per item, and its Buyout button bids exactly that for one.
+	local best, own, bidsOnly, lowest, listed, listings = nil, nil, nil, nil, 0, {}
 	for i = 1, C_AuctionHouse.GetNumItemSearchResults(itemKey) do
 		local result = C_AuctionHouse.GetItemSearchResultInfo(itemKey, i)
 		if result then
 			local quantity = math.max(result.quantity or 1, 1)
+			local mine = result.containsOwnerItem or result.containsAccountItem
+			local buyout = result.buyoutAmount
 			listed = listed + quantity
-			if result.buyoutAmount and result.buyoutAmount > 0 then
-				local unit = math.floor(result.buyoutAmount / quantity)
-				if not lowest or unit < lowest then
-					lowest = unit
+			if buyout and buyout > 0 then
+				if not lowest or buyout < lowest then
+					lowest = buyout
 				end
+				listings[#listings + 1] = { price = buyout, quantity = quantity, own = mine or nil }
 			end
-			if result.containsOwnerItem or result.containsAccountItem then
+			if mine then
 				own = true
-			elseif not result.buyoutAmount or result.buyoutAmount == 0 then
+			elseif not buyout or buyout == 0 then
 				bidsOnly = true
-			elseif not best or result.buyoutAmount < best.buyoutAmount then
+			elseif not best or buyout < best.buyoutAmount then
 				best = result
 			end
 		end
@@ -463,6 +484,7 @@ local function ReadItem(offer)
 	offer.readyAt = Now()
 	offer.lowest = lowest
 	offer.listed = listed
+	offer.listings = Cheapest(listings)
 	if best then
 		offer.state = "ready"
 		offer.auctionID = best.auctionID
@@ -483,13 +505,18 @@ end
 
 local function ReadCommodity(offer)
 	local itemID = offer.itemKey.itemID
-	local tiers, available, own, lowest, listed = {}, 0, false, nil, 0
+	local tiers, available, own, lowest, listed, listings = {}, 0, false, nil, 0, {}
 	for i = 1, C_AuctionHouse.GetNumCommoditySearchResults(itemID) do
 		local result = C_AuctionHouse.GetCommoditySearchResultInfo(itemID, i)
 		if result then
 			listed = listed + result.quantity
-			if result.quantity > 0 and (not lowest or result.unitPrice < lowest) then
-				lowest = result.unitPrice
+			if result.quantity > 0 then
+				if not lowest or result.unitPrice < lowest then
+					lowest = result.unitPrice
+				end
+				local mine = result.numOwnerItems or 0
+				listings[#listings + 1] =
+					{ price = result.unitPrice, quantity = result.quantity, own = mine > 0 and mine or nil }
 			end
 			-- The game skips your own units when it sells, cheapest first.
 			local quantity = result.quantity - (result.numOwnerItems or 0)
@@ -504,6 +531,7 @@ local function ReadCommodity(offer)
 	offer.available = available
 	offer.lowest = lowest
 	offer.listed = listed
+	offer.listings = Cheapest(listings)
 	offer.full = C_AuctionHouse.HasFullCommoditySearchResults(itemID)
 	offer.readyAt = Now()
 	if available > 0 or not offer.full then
@@ -1032,10 +1060,6 @@ function Slot:OnClick(mouseButton)
 			AskAmount(self)
 		end
 		return
-	end
-	-- A click is worth more than the rest of a scan: what it found so far is kept.
-	if ns.Scanning() then
-		ns.StopScan("purchase")
 	end
 	if ns.posting then
 		return
@@ -1795,6 +1819,16 @@ ns.SetLabel = function(button, text, fallback)
 end
 ns.PurchaseInFlight = function()
 	return purchase ~= nil
+end
+-- Whether the player is buying or posting, or about to: a scan sends no page meanwhile, so none goes out while a
+-- quote is open, and reads do not queue behind pages. Hover state is no guide here: each page redraws Blizzard's
+-- rows, which hides and shows their Buy buttons.
+ns.PlayerBusy = function()
+	return purchase ~= nil
+		or ns.posting ~= nil
+		or (queued ~= nil and queued.state == "loading")
+		or (amountBox ~= nil and amountBox:IsShown())
+		or not Passed(ownSearchAt, READ_HOLD)
 end
 -- When this addon's last read went out: the browse refresh it causes may come up to REFRESH_WINDOW later.
 ns.REFRESH_WINDOW = REFRESH_WINDOW

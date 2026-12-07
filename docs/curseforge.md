@@ -23,12 +23,12 @@ confirmation. **Going Once** adds a **Buy** column to Blizzard's browse list ins
 
 It also keeps the prices it sees:
 
-- **A scan when the auction house opens** reads every item's cheapest price and how many are listed, in a few
-  seconds, at most every 15 minutes. Hold Shift as you open it to skip.
+- **A scan when the auction house opens** reads every item's cheapest price and how many are listed, at most every
+  15 minutes. Buying and posting go first while it runs. Hold Shift as you open it to skip.
 - **Your faction's auction house and the neutral one** (Booty Bay, Gadgetzan, Everlook) keep their prices apart.
 - **Item tooltips** show both, with how old the price is, how many are listed and how it compares with the last days.
 - **A Post list beside the Sell tab** shows what in your bags sells, most valuable first: rest the mouse on an item,
-  click Post, and it goes up at the cheapest price listed.
+  click Post, and it goes up at the cheapest price listed. Its tooltip lists the cheapest listings.
 - **Addons that read Auctionator's prices** keep working without Auctionator: SkillUp Forever, DisenchantBuddy,
   Syndicator and others get Going Once's.
 

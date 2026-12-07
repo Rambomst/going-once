@@ -25,9 +25,11 @@ one apart, shows them on item tooltips, and puts a **Post** list beside the Sell
 
 ### Prices
 
-- **A scan when the auction house opens** reads every item's cheapest price and how many are listed, in a few
-  seconds, at most every 15 minutes for each house. The line under the list says when it is scanning and how old
-  the prices are; click it to scan again. Hold Shift as you open the auction house to skip the scan.
+- **A scan when the auction house opens** reads every item's cheapest price and how many are listed, at most every
+  15 minutes for each house. The auction house sends its list 500 rows at a time, about two pages a second, so a
+  busy house takes half a minute or so. Buying and posting go first meanwhile: the scan waits for them and then goes
+  on. The line under the list shows how far it is, or how old the prices are; click it to scan again. Hold Shift as
+  you open the auction house to skip the scan.
 - **Your searches count too:** every search you make, and every row you rest the mouse on, updates the prices of
   what it shows.
 - **Your faction's house and the neutral one are kept apart.** The auction houses of Booty Bay, Gadgetzan and
@@ -41,6 +43,8 @@ one apart, shows them on item tooltips, and puts a **Post** list beside the Sell
 - **The Post list** beside the Sell tab shows everything in your bags the auction house takes, most valuable first.
   Rest the mouse on an item, then click Post: a trade good posts every one you carry at the cheapest price listed,
   anything else one at a time.
+- **Its tooltips list the cheapest listings** the read found, with how many of each and which are yours: under the
+  item's own tooltip, and the Post button's.
 - With none listed, it posts at the last price seen at that house. With no price at all, set your own in the Sell
   tab as before: right-click the item in your bags.
 - Below what a vendor pays, it asks for a second click. It posts for as long as the Sell tab's duration says.
@@ -143,9 +147,15 @@ The auction house rules it is built on:
   the space. Rows are followed with `hooksecurefunc` hooks on the list's table builder (`ArrangeCells`,
   `RemoveRow`), so Blizzard's own buying keeps running untainted.
 - A scan is an empty browse search paged to the end, as Auctionator's is: one row per item with its cheapest price
-  and how many are listed. Forever's full scan (`ReplicateItems`) is not used: it misses part of the trade goods'
-  auctions and every addon shares one every 15 minutes. Reads wait while a scan is out, and the scan's search waits
-  until the refresh of the last read has come, which it could otherwise take for its own first answer.
+  and how many are listed. The server sends 500 rows a page, about two pages a second. Forever's full scan
+  (`ReplicateItems`) is faster but not used: it misses part of the trade goods' auctions (8 to 70 percent of an
+  item's, AHDB found) and every addon shares one every 15 minutes.
+- The player goes first: a scan sends no page while a purchase or post is out, while the amount box is open, or for
+  3 seconds after a read (a click to buy what it priced may follow), and picks up from the same page. Reads wait
+  only for the scan's first answer, and the scan's search waits until the refresh of the last read has come: either
+  could otherwise pass for the other.
+- One row of an item's auctions can hold several at one price (its `quantity`), and its `buyoutAmount` is one
+  item's: Blizzard's sell frame prices a post from it per item, and its Buyout button bids exactly that, for one.
 - The house comes from the auctioneer as the auction house opens: Alliance or Horde at a faction house, no faction
   at the neutral one. Prices are kept per region, ruleset and house.
 - `PostItem` and `PostCommodity` need a click. Before the weekly maintenance the server asks to confirm a post, and

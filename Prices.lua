@@ -2,9 +2,11 @@
 -- one), for item tooltips, the Post list and other addons.
 --
 -- A scan is an empty browse search paged to the end, as Auctionator's own scan is: one row per item with its cheapest
--- price and how many are listed, trade goods included. Forever's full scan (ReplicateItems) is not used: it misses
--- part of the trade goods' auctions and every addon shares one every 15 minutes (AHDB's probes, 2026-11-22). Every
--- other browse search, and every read of the Buy column or Post list, updates the prices of what it shows.
+-- price and how many are listed, trade goods included. The server sends 500 rows a page, about two pages a second
+-- (in game, 2026-12-07), so a busy house takes half a minute or more; the player goes first meanwhile (Ask). Forever's
+-- full scan (ReplicateItems) is faster but not used: it misses part of the trade goods' auctions (8 to 70 percent of
+-- an item's, AHDB found, which pages this same browse search after it) and every addon shares one every 15 minutes.
+-- Every other browse search, and every read of the Buy column or Post list, updates the prices of what it shows.
 --
 -- The house comes from the auctioneer when it opens: faction auctioneers are Alliance or Horde, the neutral (goblin)
 -- ones neither (AHDB). Forever's auction houses are per region and ruleset, so prices are kept per region, ruleset
@@ -20,7 +22,10 @@ local OTHER_WAIT = 3
 -- A page asked for and not answered is asked for again after this, up to PAGE_TRIES times.
 local PAGE_WAIT = 5
 local PAGE_TRIES = 3
-local SCAN_LIMIT = 120
+-- 200,000 rows: more than any house holds, so a scan that never ends stops.
+local SCAN_PAGES = 400
+-- How often a scan held for the player looks again.
+local PLAYER_CHECK = 0.2
 local DAY = 86400
 local KEEP_DAYS = 14
 local FORGET_DAYS = 30
@@ -65,6 +70,7 @@ local function Count(n)
 	local text = tostring(math.floor(n)):reverse():gsub("(%d%d%d)", "%1,"):reverse()
 	return (text:gsub("^,", ""))
 end
+ns.Count = Count
 
 local function Ago(seconds)
 	if seconds < 60 then
@@ -150,11 +156,20 @@ end
 
 function ns.LoadPrices()
 	if type(GoingOncePrices) ~= "table" then
-		GoingOncePrices = {}
+		GoingOncePrices = { version = 2 }
 	end
 	store = GoingOncePrices
-	store.version = store.version or 1
 	store.houses = store.houses or {}
+	-- Version 1, from test builds of 1.3.0 only, read a listing of several items as if its price were for all of them,
+	-- so its day lows and history can hold a fraction of the price. They go, and each house scans again on its next
+	-- visit, which replaces the latest prices too.
+	if (store.version or 1) < 2 then
+		for _, house in pairs(store.houses) do
+			house.scanned = nil
+			house.day, house.low, house.most, house.history = {}, {}, {}, {}
+		end
+		store.version = 2
+	end
 end
 
 ---------------------------------------------------------------------------------------------------------------
@@ -288,6 +303,7 @@ local function Take(target, results)
 			local rowKey = ns.KeyOf(itemKey)
 			if not rows[rowKey] then
 				rows[rowKey] = true
+				target.rowCount = target.rowCount + 1
 				local itemID = itemKey.itemID
 				local item = items[itemID]
 				if not item then
@@ -323,6 +339,11 @@ function ns.Scanning()
 	return scan ~= nil
 end
 
+-- The scan's search is out and its first answer not yet in.
+function ns.ScanStarting()
+	return scan ~= nil and scan.sent and not scan.answered or false
+end
+
 local function OtherScanner()
 	for _, name in ipairs(SCANNERS) do
 		if C_AddOns.IsAddOnLoaded(name) then
@@ -342,6 +363,7 @@ local function WholeHouse(query)
 end
 
 -- A scan or search to record. `sent`: its search went out (another's at once, the scan's own once it is asked).
+-- count: items; rowCount: rows (one per item and suffix); pages: answers.
 local function NewTarget(ours)
 	return {
 		ours = ours,
@@ -349,6 +371,8 @@ local function NewTarget(ours)
 		items = {},
 		rows = {},
 		count = 0,
+		rowCount = 0,
+		pages = 0,
 		started = GetTime(),
 		tries = 1,
 		sent = not ours,
@@ -364,9 +388,18 @@ local function FinishScan()
 	if house then
 		house.scanned = GetServerTime()
 		house.scannedItems = s.count
+		house.scannedRows = s.rowCount
 		Prune(house, house.scanned)
 	end
-	ns.Log("scan done", s.house, s.count, string.format("%.1fs", took), s.ours and "ours" or "another addon's")
+	ns.Log(
+		"scan done",
+		s.house,
+		s.count .. " items",
+		s.rowCount .. " rows",
+		s.pages .. " pages",
+		string.format("%.1fs", took),
+		s.ours and "ours" or "another addon's"
+	)
 	if s.ours and ns.db.announce then
 		ns.Print(
 			string.format(
@@ -420,6 +453,28 @@ local function Ask()
 		end)
 		return
 	end
+	-- The player goes first: no page while they buy, post or read, and the scan picks up from the same page. The
+	-- search itself, which the opening or a click asked for, waits only for a purchase or post: a search spoils an
+	-- open quote.
+	local busy
+	if s.answered then
+		busy = ns.PlayerBusy()
+	else
+		busy = ns.PurchaseInFlight() or ns.posting ~= nil
+	end
+	if busy then
+		s.held = "player"
+		if not s.checking then
+			s.checking = true
+			C_Timer.After(PLAYER_CHECK, function()
+				s.checking = false
+				if scan == s and s.held == "player" then
+					Ask()
+				end
+			end)
+		end
+		return
+	end
 	if not C_AuctionHouse.IsThrottledMessageSystemReady() then
 		s.held = "throttle"
 		return
@@ -442,7 +497,7 @@ local function Ask()
 			return
 		end
 		s.awaiting = false
-		if s.tries >= PAGE_TRIES or GetTime() - s.started > SCAN_LIMIT then
+		if s.tries >= PAGE_TRIES then
 			ns.StopScan("no answer")
 		else
 			s.tries = s.tries + 1
@@ -462,8 +517,8 @@ local function Continue()
 		FinishScan()
 		return
 	end
-	if GetTime() - s.started > SCAN_LIMIT then
-		ns.StopScan("too slow")
+	if s.pages >= SCAN_PAGES then
+		ns.StopScan("too many pages")
 		return
 	end
 	-- Another addon's scan asks for its own pages.
@@ -522,6 +577,7 @@ function ns.OnBrowseResults(added)
 	if not target then
 		return
 	end
+	local first = false
 	if added then
 		if not target.answered then
 			return
@@ -529,14 +585,20 @@ function ns.OnBrowseResults(added)
 		Take(target, added)
 	elseif not target.answered then
 		target.answered = true
+		first = true
 		Take(target, C_AuctionHouse.GetBrowseResults())
 	else
 		-- A refresh after an item search: that item's read is kept already.
 		return
 	end
+	target.pages = target.pages + 1
 	if target == scan then
 		scan.awaiting = false
 		scan.tries = 1
+		-- Reads held for the first answer go ahead of the next page.
+		if first then
+			ns.ReleaseQueued()
+		end
 		Continue()
 	end
 end
@@ -603,6 +665,12 @@ local function StatusText()
 	end
 	local name = HouseName(openHouse)
 	if scan then
+		-- Rows come at a steady pace, so the last full scan's rows tell how far along this one is.
+		local last = House(scan.house)
+		local total = last and last.scannedRows
+		if total and total > 0 then
+			return string.format("Scanning the %s: %d%%", name, math.min(99, math.floor(scan.rowCount * 100 / total)))
+		end
 		return string.format("Scanning the %s: %s items", name, Count(scan.count))
 	end
 	if stopped and stopped.house == openHouse then
@@ -649,6 +717,13 @@ local function ShowStatusTip()
 		)
 	else
 		GameTooltip_AddNormalLine(GameTooltip, "Scans only when you click here: the scan on open is off.", true)
+	end
+	if not other then
+		GameTooltip_AddNormalLine(
+			GameTooltip,
+			"The auction house sends its list 500 rows at a time, so a scan takes a while. Buying and posting go first: the scan waits for them and then goes on.",
+			true
+		)
 	end
 	if not scan then
 		GameTooltip_AddNormalLine(GameTooltip, ns.Green("Click to scan now."))

@@ -194,6 +194,26 @@ end
 
 local tipLines = {}
 
+-- The search a post is priced from: the cheapest listings the read found, each one item's price and how many.
+local function AddListings(row)
+	local offer = ns.offers[row.key]
+	if not ns.Fresh(offer) or not offer.listings or #offer.listings == 0 then
+		return
+	end
+	local gold = NORMAL_FONT_COLOR
+	GameTooltip_AddBlankLineToTooltip(GameTooltip)
+	GameTooltip:AddDoubleLine("Listed now", ns.Count(offer.listed), gold.r, gold.g, gold.b, gold.r, gold.g, gold.b)
+	for _, listing in ipairs(offer.listings) do
+		local count = ns.Count(listing.quantity)
+		if listing.own == true then
+			count = count .. " (yours)"
+		elseif listing.own then
+			count = count .. " (" .. ns.Count(listing.own) .. " yours)"
+		end
+		GameTooltip:AddDoubleLine(ns.Money(listing.price), count, 1, 1, 1, 1, 1, 1)
+	end
+end
+
 local function ShowPostTip(frame)
 	if not frame.row then
 		return
@@ -205,7 +225,17 @@ local function ShowPostTip(frame)
 	for _, line in ipairs(tipLines) do
 		GameTooltip_AddNormalLine(GameTooltip, line, true)
 	end
+	AddListings(frame.row)
 	GameTooltip:AddLine("Settings: /goingonce", 0.5, 0.5, 0.5)
+	GameTooltip:Show()
+end
+
+-- The item's own tooltip, with the listings under it once the row is read.
+local function ShowRowTip(frame)
+	local row = frame.row
+	GameTooltip:SetOwner(frame, "ANCHOR_RIGHT")
+	GameTooltip:SetBagItem(row.bag, row.slotIndex)
+	AddListings(row)
 	GameTooltip:Show()
 end
 
@@ -224,6 +254,8 @@ local function UpdateRow(frame)
 	frame.Post:SetEnabled(enabled)
 	if GameTooltip:IsOwned(frame.Post) then
 		ShowPostTip(frame)
+	elseif GameTooltip:IsOwned(frame) then
+		ShowRowTip(frame)
 	end
 end
 
@@ -392,10 +424,6 @@ local function OnPostClick(row)
 	if not row then
 		return
 	end
-	-- A click is worth more than the rest of a scan: what it found so far is kept.
-	if ns.Scanning() then
-		ns.StopScan("post")
-	end
 	local p = posting
 	if p then
 		if p.group == row.group and p.state == "confirm" then
@@ -497,9 +525,7 @@ local function BuildRow(frame)
 			return
 		end
 		ns.Rest(frame.slot, ns.REST_ROW)
-		GameTooltip:SetOwner(frame, "ANCHOR_RIGHT")
-		GameTooltip:SetBagItem(row.bag, row.slotIndex)
-		GameTooltip:Show()
+		ShowRowTip(frame)
 	end)
 	frame:SetScript("OnLeave", function()
 		if frame.slot then

@@ -794,10 +794,10 @@ test("results the client already holds are read without an event", function()
 	noAddonErrors(s)
 end)
 
--- Forty single items, enough to scroll.
-local function fillers()
+-- Single items (forty unless said), enough to scroll.
+local function fillers(count)
 	local items = {}
-	for i = 1, 40 do
+	for i = 1, count or 40 do
 		items[i] = { itemID = 3000 + i, name = "Filler " .. i, auctions = { { id = 9000 + i, buyout = 1 * GOLD + i } } }
 	end
 	return items
@@ -1609,28 +1609,81 @@ test("a search of your own stops the scan; what it found stays", function()
 	noAddonErrors(s)
 end)
 
--- One row a page: the scan takes long enough to rest the mouse on its first row meanwhile.
-local SLOW_SCAN = { browsePage = 1, latency = 0.3 }
+-- The calls of that name Going Once made, as their places in the server's call log.
+local function ourCalls(s, name)
+	local at = {}
+	for i, call in ipairs(s.server.calls) do
+		if call.name == name and call.taint == "GoingOnce" then
+			at[#at + 1] = i
+		end
+	end
+	return at
+end
 
-test("reads wait for the scan, and a Buy click ends it", function()
-	local s = open({ noSearch = true, spec = SLOW_SCAN })
-	s.server:tick(1.5)
-	ok(s.G.GoingOnceScanStatus.Text:GetText():find("Scanning", 1, true), "scanning: " .. s:status())
-	s:hoverButton(118, 0.2)
-	eq(s.server:count("SendSearchQuery"), 0, "the read waits for the scan")
-	eq(s:label(118), "...", "and the button shows it")
-	s.server:tick(4)
-	eq(s.server:count("SendSearchQuery"), 1, "it goes out once the scan is done")
+-- 240 rows in four pages of 60. Blizzard's list asks for more by itself while fewer than 30 rows are left below the
+-- last it shows, so with shorter pages it would finish a scan that Going Once holds; in game a page is 500 rows.
+local function bigScan()
+	local items = deepcopy(SPEC.items)
+	for _, item in ipairs(fillers(232)) do
+		items[#items + 1] = item
+	end
+	return { items = items, browsePage = 60, latency = 0.5 }
+end
+
+-- Ticks until the scan's first page is in.
+local function firstPage(s)
+	for _ = 1, 50 do
+		if s.server.browse and #s.server.browse >= 60 then
+			return
+		end
+		s.server:tick(0.1)
+	end
+	error("the scan's first page never came", 2)
+end
+
+test("a read during a scan goes out at once, and the scan goes on a few seconds later", function()
+	local s = open({ noSearch = true, spec = bigScan() })
+	firstPage(s)
+	ok(s:status():find("Scanning", 1, true), "scanning: " .. s:status())
+	s:hoverButton(118, 0.8)
+	eq(s.server:count("SendSearchQuery"), 1, "the read did not wait for the scan")
 	eq(s:label(118), "Buy", "ready")
-
-	local t = open({ noSearch = true, spec = SLOW_SCAN })
-	t.server:tick(1.5)
-	t.sim:click(t:button(118))
-	t.server:tick(0.8)
-	ok(t:status():find("stopped", 1, true), "the click stopped the scan: " .. t:status())
-	eq(t.server:count("SendSearchQuery"), 1, "and read the sword at once")
+	local pages = s.server:countOurs("RequestMoreBrowseResults")
+	s.server:tick(1.5)
+	eq(s.server:countOurs("RequestMoreBrowseResults"), pages, "no page right after a read: a click may follow")
+	ok(s:status():find("Scanning", 1, true), "still scanning: " .. s:status())
+	s.server:tick(4)
+	ok(s:status():find("Horde auction house prices: 240 items", 1, true), "then it finished: " .. s:status())
+	eq(#s.server.browse, 240, "every page came")
 	noAddonErrors(s)
-	noAddonErrors(t)
+end)
+
+test("a Buy click during a scan buys, with no page while the purchase is out, and the scan finishes", function()
+	local s = open({ noSearch = true, spec = bigScan() })
+	firstPage(s)
+	s:click(118, nil, 0.8)
+	s:click(118, nil, 2)
+	ok(s:chat():find("bought 1 .*Minor Healing Potion.* for 10s"), "bought: " .. s:chat())
+	local quote, confirm = ourCalls(s, "StartCommoditiesPurchase")[1], ourCalls(s, "ConfirmCommoditiesPurchase")[1]
+	ok(quote and confirm, "quoted and confirmed")
+	for _, page in ipairs(ourCalls(s, "RequestMoreBrowseResults")) do
+		ok(page < quote or page > confirm, "no page between the quote and its confirm")
+	end
+	s.server:tick(3)
+	ok(s:status():find("Horde auction house prices: 240 items", 1, true), "the scan finished: " .. s:status())
+	noAddonErrors(s)
+end)
+
+test("the status line shows how far a scan is against the last one", function()
+	local s = open({ noSearch = true, spec = bigScan() })
+	s.server:tick(4)
+	eq(s:house("Horde").scannedRows, 240, "the rows of the last scan are kept")
+	s.sim:click(s.G.GoingOnceScanStatus)
+	s.server:tick(0.7)
+	eq(s:status(), "Scanning the Horde auction house: 25%", "a quarter in")
+	s.server:tick(3)
+	ok(s:status():find("prices: 240 items", 1, true), "done: " .. s:status())
+	noAddonErrors(s)
 end)
 
 -- The refresh a read causes comes up to 0.58 s after it (in game, 2026-11-18); a scan sent meanwhile must not take it
@@ -1645,6 +1698,7 @@ test("a scan right after a read waits out the read's refresh", function()
 	s.sim:hover(s:button(2002))
 	s.server:tick(0.1)
 	eq(s.server:count("SendSearchQuery"), 1, "a read went out")
+	s.sim:hover(s.G.GoingOnceScanStatus)
 	s.sim:click(s.G.GoingOnceScanStatus)
 	s.server:tick(4)
 	eq(s:house("Horde").price[2001], 1 * GOLD, "the scan's own answer is kept")
@@ -1922,6 +1976,93 @@ test("an item none of which is listed posts at the last price seen, or asks for 
 	s:hoverPost(4002)
 	ok(not s:sellRow(4002).Post:IsEnabled(), "nothing to post at")
 	ok(s:tooltip():find("Set your own in the Sell tab", 1, true), "says how: " .. s:tooltip())
+	noAddonErrors(s)
+end)
+
+-- Forever lists several items at one price in one row, with one item's buyout (330 Red Mageweave Bags in 12 rows,
+-- 2026-12-07).
+local BAG_ITEM = {
+	itemID = 4005,
+	name = "Red Mageweave Bag",
+	auctions = {
+		{ id = 701, buyout = 18555, quantity = 24 },
+		{ id = 702, buyout = 19200, quantity = 89 },
+		{ id = 703, buyout = 21500, quantity = 4, own = true },
+	},
+}
+
+local function withBagItem()
+	local items = deepcopy(SPEC.items)
+	items[#items + 1] = deepcopy(BAG_ITEM)
+	return items
+end
+
+test("a row of several items at one price is priced per item, for posts and the prices kept", function()
+	local s = selling({ spec = { items = withBagItem(), bags = { { itemID = 4005 }, { itemID = 4005 } } } })
+	eq(s:house("Horde").price[4005], 18555, "the scan's price")
+	s:hoverPost(4005)
+	ok(s:tooltip():find("Posts one of your 2 for 1g 85s 55c.", 1, true), "tooltip: " .. s:tooltip())
+	local house = s:house("Horde")
+	eq(house.price[4005], 18555, "the read's price is one item's")
+	eq(house.low[4005], 18555, "and so is the day's low")
+	eq(house.listed[4005], 117, "every item counted")
+	s:clickPost(4005, 1)
+	eq(s.server:last("PostItem").args[5], 18555, "posted at one item's price")
+	noAddonErrors(s)
+end)
+
+test("the Post list's tooltips list the cheapest listings the read found", function()
+	local s = selling({ spec = { items = withBagItem(), bags = { { itemID = 4005 }, { itemID = 118, count = 3 } } } })
+	s:hoverPost(4005)
+	local lines = s:tooltipLines()
+	ok(lines:find("Listed now = 117 / 1g 85s 55c = 24 / 1g 92s = 89 / 2g 15s = 4 (yours)", 1, true), "items: " .. lines)
+	s.sim:hover(s:sellRow(4005))
+	s.server:tick(0.1)
+	ok(s:tooltipLines():find("Listed now = 117", 1, true), "under the item's own tooltip too: " .. s:tooltipLines())
+	s.server.commodities[118].tiers[2] = { unitPrice = 12 * SILVER, quantity = 4, own = 1 }
+	s:hoverPost(118)
+	lines = s:tooltipLines()
+	ok(lines:find("Listed now = 9 / 10s = 5 / 12s = 4 (1 yours)", 1, true), "trade goods: " .. lines)
+	noAddonErrors(s)
+end)
+
+test("a post during a scan goes out, and the scan finishes after", function()
+	local s = selling({ spec = bigScan() })
+	ok(s:status():find("Scanning", 1, true), "still scanning: " .. s:status())
+	s:hoverPost(118, 0.8)
+	s:clickPost(118, 1.2)
+	ok(s:chat():find("posted 5", 1, true), "posted: " .. s:chat())
+	s.server:tick(4)
+	ok(s:status():find("Horde auction house prices: 240 items", 1, true), "the scan finished: " .. s:status())
+	noAddonErrors(s)
+end)
+
+test("prices saved by a test build of 1.3.0 lose their day lows and history, and each house scans again", function()
+	local saved = {
+		GoingOncePrices = {
+			version = 1,
+			houses = {
+				["xx normal Horde"] = {
+					scanned = 1,
+					scannedItems = 1,
+					seen = { [4005] = 1 },
+					price = { [4005] = 208 },
+					listed = { [4005] = 117 },
+					day = { [4005] = 1 },
+					low = { [4005] = 208 },
+					most = { [4005] = 117 },
+					history = { [4005] = "0,208,117" },
+				},
+			},
+		},
+	}
+	local s = open({ noSearch = true, shift = true, saved = saved })
+	eq(s.sim:savedState().GoingOncePrices.version, 2, "upgraded")
+	local house = s:house("Horde")
+	eq(house.low[4005], nil, "the day's low is gone")
+	eq(house.history[4005], nil, "and the history")
+	eq(house.scanned, nil, "the house scans on its next visit")
+	eq(house.price[4005], 208, "the latest price stays until then")
 	noAddonErrors(s)
 end)
 

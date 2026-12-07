@@ -2,10 +2,10 @@
 
 ## v1.3.0
 
-- **Prices.** Opening the auction house scans every item's cheapest price and how many are listed, in a few seconds,
-  at most every 15 minutes for each house. A line under the list says when it is scanning and how old the prices
-  are; click it to scan again. Hold Shift as you open the auction house to skip the scan, or turn it off in the
-  settings. Your own searches and the rows you rest the mouse on update prices too.
+- **Prices.** Opening the auction house scans every item's cheapest price and how many are listed, at most every 15
+  minutes for each house. Buying and posting go first while it runs. A line under the list shows how far it is and
+  how old the prices are; click it to scan again. Hold Shift as you open the auction house to skip the scan, or turn
+  it off in the settings. Your own searches and the rows you rest the mouse on update prices too.
 - **Your faction's auction house and the neutral one keep their prices apart.** Booty Bay, Gadgetzan and Everlook
   have their own.
 - **Item tooltips** show the price at your faction's house and at the neutral one, with how long ago it was seen and
@@ -13,7 +13,8 @@
   Shift over a stack for the whole stack's price.
 - **A Post list beside the Sell tab** shows everything in your bags the auction house takes, most valuable first.
   Rest the mouse on an item and click Post: a trade good posts every one you carry at the cheapest price listed,
-  anything else one at a time. Below what a vendor pays it asks for a second click.
+  anything else one at a time. Below what a vendor pays it asks for a second click. Its tooltips list the cheapest
+  listings, with how many of each.
 - **Addons that read Auctionator's prices** (SkillUp Forever, DisenchantBuddy, Syndicator and others) get Going
   Once's while Auctionator is not installed. With Auctionator or AHDB installed, Going Once keeps the prices their
   scans find instead of scanning on its own.
