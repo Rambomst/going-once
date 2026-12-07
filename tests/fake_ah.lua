@@ -29,6 +29,9 @@ Fake.keyOf = keyOf
 -- on Forever's server (all 4 such buyouts logged in game, 2026-11-15 to 18). self.errors counts the errors sent.
 -- spec.wonNotice: a bought auction also gets the "You won an auction" notification; spec.noCompletedEvent drops
 -- AUCTION_HOUSE_PURCHASE_COMPLETED.
+-- spec.bidPerClick: a second bid from one click is refused with ADDON_ACTION_BLOCKED, as the client may refuse it.
+-- spec.newIDAfterSale: a row of several at one price shows another auction's ID once one sells, as Forever's
+-- reads after a purchase suggest (2026-12-08), so a second bid on the old ID finds nothing.
 -- spec.browsePage: rows in each page of a browse search's answer (default: all at once); the rest come one page per
 -- RequestMoreBrowseResults, with AUCTION_HOUSE_BROWSE_RESULTS_ADDED. spec.browseLostPages: how many page requests
 -- go unanswered first.
@@ -57,6 +60,9 @@ function Fake.install(sim, spec)
 	self.strayError = spec.strayError
 	self.wonNotice = spec.wonNotice
 	self.noCompletedEvent = spec.noCompletedEvent
+	self.bidPerClick = spec.bidPerClick
+	self.newIDAfterSale = spec.newIDAfterSale
+	self.blockedBids = 0
 	self.browsePage = spec.browsePage
 	self.browseLostPages = spec.browseLostPages or 0
 	self.postWarning = spec.postWarning
@@ -390,6 +396,15 @@ function Fake.install(sim, spec)
 	end
 	local errors = sim.G.Enum.AuctionHouseError
 	api("PlaceBid", function(auctionID, amount)
+		if self.bidPerClick then
+			-- A click runs at one sim time; the next comes at least a frame later.
+			if self.bidAt == sim.time then
+				self.blockedBids = self.blockedBids + 1
+				sim.events.queue("ADDON_ACTION_BLOCKED", "GoingOnce", "C_AuctionHouse.PlaceBid()")
+				return
+			end
+			self.bidAt = sim.time
+		end
 		for key, item in pairs(self.items) do
 			for i, a in ipairs(item.auctions) do
 				if a.id == auctionID then
@@ -408,6 +423,10 @@ function Fake.install(sim, spec)
 					end
 					if (a.quantity or 1) > 1 then
 						a.quantity = a.quantity - 1
+						if self.newIDAfterSale then
+							self.nextAuctionID = self.nextAuctionID + 1
+							a.id = self.nextAuctionID
+						end
 					else
 						table.remove(item.auctions, i)
 					end
