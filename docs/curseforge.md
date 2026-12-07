@@ -2,9 +2,9 @@
 
 Paste these into the project settings. The repository is the source of truth; edit here first.
 
-The live page has the v1.1.0 text (since 2026-11-16); the summary and description below are v1.3.0's, to paste when
-it is released. CurseForge's editor keeps the description as Markdown with its lines unwrapped, so change the
-sentences there rather than pasting the whole section over it.
+The live description has the v1.3.0 text below (since 2026-12-07); the live summary is still v1.1.0's. CurseForge's
+description editor is a Markdown source box that keeps each paragraph and list item on one line: clear it and type
+the section below with its lines unwrapped, rather than pasting the wrapped text over it.
 
 ## Summary
 
