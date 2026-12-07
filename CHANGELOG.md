@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.4.0
+
+- **Post looks past a few cheap listings.** When a few (a quarter of all listed at most) sit under a jump in price
+  of a quarter or more, Post uses the price above the jump, since the next buyer takes those few anyway: 3 listed
+  at 70s under 40 at 1g 50s post at 1g 50s. The tooltips say what it skipped, and a right-click or Shift-click on
+  Post posts at the cheapest instead.
+- **A setting for it:** "Post above a few cheap listings" (on). Off, Post uses the cheapest, the row's price turns
+  orange, the tooltips warn that it may sell for more, and the right-click posts above the jump.
+
 ## v1.3.1
 
 - **The Post list includes your reagent bag.** Gems, cloth, herbs and the other reagents kept there were missing from

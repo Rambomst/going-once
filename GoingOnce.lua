@@ -66,6 +66,10 @@ local LABEL_MARGIN = 12
 local LOG_SIZE = 200
 -- How many of the cheapest listings a read keeps to show.
 local LISTINGS = 8
+-- A few cheap listings under a jump in price: at most THIN_SHARE of all listed, under a price at least JUMP times the
+-- one below it. The next buyer takes them anyway, so a post need not go as low (db.postAboveFew).
+local THIN_SHARE = 0.25
+local JUMP = 1.25
 -- How long after one of this addon's reads a scan sends no page: a click to buy or post what it priced may follow.
 local READ_HOLD = 3
 
@@ -76,6 +80,7 @@ local DEFAULTS = {
 	scanOnOpen = true,
 	tooltipPrices = true,
 	sellList = true,
+	postAboveFew = true,
 }
 
 local db
@@ -437,15 +442,36 @@ function ns.ReleaseQueued()
 	end
 end
 
--- The cheapest of a read's listings, cheapest first, for the Post list's tooltip.
-local function Cheapest(listings)
+-- The few cheap listings under the first jump in price, if they are few enough: { price = the price above the
+-- jump, count = how many are under it }. `listings` is sorted cheapest first.
+local function ThinBottom(listings)
+	local total = 0
+	for _, listing in ipairs(listings) do
+		total = total + listing.quantity
+	end
+	local below = 0
+	for i = 2, #listings do
+		below = below + listings[i - 1].quantity
+		if below > total * THIN_SHARE then
+			return nil
+		end
+		if listings[i].price >= listings[i - 1].price * JUMP then
+			return { price = listings[i].price, count = below }
+		end
+	end
+end
+
+-- A read's listings, cheapest first: whether a few cheap ones sit under a jump in price, and the cheapest LISTINGS
+-- for the Post list's tooltips.
+local function KeepListings(offer, listings)
 	table.sort(listings, function(a, b)
 		return a.price < b.price
 	end)
+	offer.thin = ThinBottom(listings)
 	for i = #listings, LISTINGS + 1, -1 do
 		listings[i] = nil
 	end
-	return listings
+	offer.listings = listings
 end
 
 local function ReadItem(offer)
@@ -484,7 +510,7 @@ local function ReadItem(offer)
 	offer.readyAt = Now()
 	offer.lowest = lowest
 	offer.listed = listed
-	offer.listings = Cheapest(listings)
+	KeepListings(offer, listings)
 	if best then
 		offer.state = "ready"
 		offer.auctionID = best.auctionID
@@ -531,7 +557,7 @@ local function ReadCommodity(offer)
 	offer.available = available
 	offer.lowest = lowest
 	offer.listed = listed
-	offer.listings = Cheapest(listings)
+	KeepListings(offer, listings)
 	offer.full = C_AuctionHouse.HasFullCommoditySearchResults(itemID)
 	offer.readyAt = Now()
 	if available > 0 or not offer.full then
@@ -1749,7 +1775,13 @@ local function RegisterSettings()
 	Checkbox(
 		"sellList",
 		"Post list beside the Sell tab",
-		"Everything in your bags the auction house takes, with a Post button: one click posts it at the cheapest price listed."
+		"Everything in your bags the auction house takes, with a Post button: one click posts it at the price listed."
+	)
+
+	Checkbox(
+		"postAboveFew",
+		"Post above a few cheap listings",
+		"When a few listings (a quarter of all listed at most) sit under a jump in price of a quarter or more, Post uses the price above the jump: the next buyer takes those few anyway. Off: Post uses the cheapest and warns. Either way, right-click or Shift-click Post for the other price."
 	)
 
 	Checkbox("announce", "Chat lines", "A chat line after every purchase, post and scan, with the item and the price.")

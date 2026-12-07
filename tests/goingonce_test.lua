@@ -2045,6 +2045,120 @@ test("the Post list's tooltips list the cheapest listings the read found", funct
 	noAddonErrors(s)
 end)
 
+-- Patrick's case (2026-12-08): 3 listed at 70s, the rest at 1g 50s. Here 3 potions at 7s under 40 at 15s.
+local function fewCheapPotions(s)
+	s.server.commodities[118].tiers =
+		{ { unitPrice = 7 * SILVER, quantity = 3 }, { unitPrice = 15 * SILVER, quantity = 40 } }
+end
+
+-- Whether the text is in the warning orange.
+local function isOrange(s, text)
+	return text:find("|c" .. s.G.ORANGE_FONT_COLOR:GenerateHexColor(), 1, true) ~= nil
+end
+
+test("Post skips a few cheap listings under a jump in price, and says so", function()
+	local s = selling()
+	fewCheapPotions(s)
+	s:hoverPost(118)
+	local tip = s:tooltip()
+	ok(tip:find("Posts 5 at 15s each (75s).", 1, true), "at the price above the jump: " .. tip)
+	ok(tip:find("Skips the 3 listed at 7s: too few to set the price.", 1, true), "says what it skips: " .. tip)
+	ok(tip:find("Right-click or Shift-click Post to post at 7s instead.", 1, true), "and the other click: " .. tip)
+	local price = s:sellRow(118).Price:GetText()
+	eq(plain(price), "15s", "the row shows what a click posts at")
+	ok(not isOrange(s, price), "no warning")
+	s:clickPost(118, 0.15)
+	eq(s.server:last("PostCommodity").args[4], 15 * SILVER, "posted at 15s")
+	noAddonErrors(s)
+end)
+
+test("a right-click posts at the few cheap listings' price instead", function()
+	local s = selling()
+	fewCheapPotions(s)
+	s:hoverPost(118)
+	s.sim:hover(s:sellRow(118))
+	s.server:tick(0.2)
+	ok(s:tooltip():find("Skips the 3 listed at 7s", 1, true), "the row's tooltip says it too: " .. s:tooltip())
+	s.sim:click(s:sellRow(118).Post, "RightButton")
+	s.server:tick(0.15)
+	eq(s.server:last("PostCommodity").args[4], 7 * SILVER, "posted at 7s")
+	noAddonErrors(s)
+end)
+
+test("with skipping off, Post uses the cheapest and warns; Shift-click posts above the jump", function()
+	local s = selling({ saved = { GoingOnceDB = { postAboveFew = false } } })
+	fewCheapPotions(s)
+	s:hoverPost(118)
+	local tip = s:tooltip()
+	ok(tip:find("Posts 5 at 7s each (35s).", 1, true), "at the cheapest: " .. tip)
+	ok(tip:find("Only 3 listed at 7s, the rest from 15s: it may sell for more.", 1, true), "warns: " .. tip)
+	ok(tip:find("Right-click or Shift-click Post to post at 15s instead.", 1, true), "and the other click: " .. tip)
+	local price = s:sellRow(118).Price:GetText()
+	eq(plain(price), "7s", "the row shows 7s")
+	ok(isOrange(s, price), "in orange")
+	s.sim.modifiers.shift = true
+	s:clickPost(118, 0.15)
+	s.sim.modifiers.shift = nil
+	eq(s.server:last("PostCommodity").args[4], 15 * SILVER, "posted at 15s")
+	noAddonErrors(s)
+end)
+
+test("Post goes by the cheapest when the cheap ones are many, or the jump small", function()
+	local s = selling()
+	s.server.commodities[118].tiers =
+		{ { unitPrice = 7 * SILVER, quantity = 3 }, { unitPrice = 15 * SILVER, quantity = 5 } }
+	s:hoverPost(118)
+	ok(s:tooltip():find("Posts 5 at 7s each (35s). / The cheapest listed now.", 1, true), "3 of 8: " .. s:tooltip())
+	s.sim:leave()
+	s.server:tick(31)
+	s.server.commodities[118].tiers =
+		{ { unitPrice = 14 * SILVER, quantity = 3 }, { unitPrice = 15 * SILVER, quantity = 40 } }
+	s:hoverPost(118)
+	ok(
+		s:tooltip():find("Posts 5 at 14s each (70s). / The cheapest listed now.", 1, true),
+		"14s to 15s: " .. s:tooltip()
+	)
+	ok(not s:tooltip():find("Right-click", 1, true), "no other price")
+	noAddonErrors(s)
+end)
+
+test("gear skips a few cheap listings too, and the setting changes it at once", function()
+	local items = deepcopy(SPEC.items)
+	items[#items + 1] = {
+		itemID = 4006,
+		name = "Test Cloak",
+		auctions = { { id = 801, buyout = 70 * SILVER }, { id = 802, buyout = 150 * SILVER, quantity = 9 } },
+	}
+	local s = selling({ spec = { items = items, bags = { { itemID = 4006 } } } })
+	s:hoverPost(4006)
+	ok(s:tooltip():find("Posts it for 1g 50s. / Skips the 1 listed at 70s", 1, true), "above it: " .. s:tooltip())
+	s.sim.run(function()
+		s.G.Settings.GetSetting("GoingOnce_postAboveFew"):SetValue(false)
+	end)
+	local price = s:sellRow(4006).Price:GetText()
+	eq(plain(price), "70s", "the cheapest once skipping is off")
+	ok(isOrange(s, price), "in orange")
+	ok(s:tooltip():find("Only 1 listed at 70s, the rest from 1g 50s", 1, true), "warns: " .. s:tooltip())
+	s:clickPost(4006, 1)
+	eq(s.server:last("PostItem").args[5], 70 * SILVER, "posted at 70s")
+	noAddonErrors(s)
+end)
+
+test("a right-click below what a vendor pays arms, and the next click posts at that price", function()
+	local s = selling()
+	s.server.commodities[2589].tiers = { { unitPrice = 50, quantity = 3 }, { unitPrice = 2 * SILVER, quantity = 40 } }
+	s:hoverPost(2589)
+	ok(s:tooltip():find("Posts 20 at 2s each (40s).", 1, true), "above the jump and the vendor: " .. s:tooltip())
+	s.sim:click(s:sellRow(2589).Post, "RightButton")
+	s.server:tick(0.2)
+	eq(s.server:count("PostCommodity"), 0, "only armed")
+	eq(s:postLabel(2589), "50c", "the button shows the price it posts at")
+	ok(s:tooltip():find("Posts 20 at 50c each (10s).", 1, true), "and so does its tooltip: " .. s:tooltip())
+	s:clickPost(2589, 0.15)
+	eq(s.server:last("PostCommodity").args[4], 50, "the next click posts at 50c")
+	noAddonErrors(s)
+end)
+
 test("a post during a scan goes out, and the scan finishes after", function()
 	local s = selling({ spec = bigScan() })
 	ok(s:status():find("Scanning", 1, true), "still scanning: " .. s:status())

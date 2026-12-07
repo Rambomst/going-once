@@ -1,7 +1,8 @@
 -- Going Once: a Post list beside the auction house's Sell tab. It shows what in your bags the auction house takes,
 -- most valuable first, with a Post button each: rest the mouse on a row and Going Once reads what it sells for, then
 -- one click posts it at the cheapest price listed (a trade good: every one you carry; anything else: one), for as
--- long as the Sell tab's duration says.
+-- long as the Sell tab's duration says. A few cheap listings under a jump in price (offer.thin) are skipped, or
+-- only warned about with db.postAboveFew off; a right-click or Shift-click posts at the other of the two prices.
 --
 -- Posts go to C_AuctionHouse from the click (PostItem and PostCommodity need one), never through Blizzard's sell
 -- frame. The server asks to confirm a post that would outlast the weekly maintenance (CONFIRM_AUCTION_POSTING_TEXT),
@@ -27,7 +28,7 @@ local rows = {}
 local frames = {}
 -- The post in flight: { key, row, commodity, location, duration, quantity, price, state = "posting" | "confirm" }.
 local posting
--- A post below the vendor price waiting for its second click: { group, untilTime }.
+-- A post below the vendor price waiting for its second click: { group, price, untilTime }.
 local armed
 local posted = {}
 local warningMuted = false
@@ -67,14 +68,19 @@ local function Deposit(row, duration, quantity)
 end
 
 -- The unit price a click posts at and where it comes from: "listed", the cheapest listed now (your own included);
--- "seen", none listed now but a price kept from this house (with when). Nil with "none" when there is no price at
--- all; nil alone when the item's auctions were not read lately.
-local function PostPrice(row)
+-- "above", the price above a few cheap listings; "seen", none listed now but a price kept from this house (with
+-- when). `other` asks for the right-click's price: of the cheapest and the price above a few cheap listings, the one
+-- the setting does not pick. Nil with "none" when there is no price at all; nil alone when the item's auctions were
+-- not read lately.
+local function PostPrice(row, other)
 	local offer = ns.offers[row.key]
 	if not ns.Fresh(offer) then
 		return nil
 	end
 	if offer.lowest then
+		if offer.thin and ns.db.postAboveFew ~= (other == true) then
+			return offer.thin.price, "above"
+		end
 		return offer.lowest, "listed"
 	end
 	local price, seen = ns.LatestPrice(row.itemID)
@@ -84,13 +90,40 @@ local function PostPrice(row)
 	return nil, "none"
 end
 
--- The price the row shows: the last read's, else the one kept for this house.
+-- The price the row shows: what a click posts at once read, else the one kept for this house.
 local function ShownPrice(row)
 	local offer = ns.offers[row.key]
 	if ns.Fresh(offer) and offer.lowest then
-		return offer.lowest
+		return (PostPrice(row))
 	end
 	return (ns.LatestPrice(row.itemID))
+end
+
+-- A few cheap listings under a jump in price, from the last read: what a click does about them (skips them, or
+-- posts at their price with a warning), what a right-click does instead, and whether the warning applies.
+local function ThinLines(row)
+	local offer = ns.offers[row.key]
+	local thin = ns.Fresh(offer) and offer.lowest and offer.thin
+	if not thin then
+		return nil
+	end
+	local few = string.format("%d listed at %s", thin.count, ns.Money(offer.lowest))
+	if ns.db.postAboveFew then
+		return "Skips the " .. few .. ": too few to set the price.",
+			"Right-click or Shift-click Post to post at " .. ns.Money(offer.lowest) .. " instead."
+	end
+	return ns.Orange("Only " .. few .. ", the rest from " .. ns.Money(thin.price) .. ": it may sell for more."),
+		"Right-click or Shift-click Post to post at " .. ns.Money(thin.price) .. " instead.",
+		true
+end
+
+local function PostsLine(row, price, quantity)
+	if quantity > 1 then
+		return string.format("Posts %d at %s each (%s).", quantity, ns.Money(price), ns.Money(price * quantity))
+	elseif row.count > 1 then
+		return string.format("Posts one of your %d for %s.", row.count, ns.Money(price))
+	end
+	return "Posts it for " .. ns.Money(price) .. "."
 end
 
 local function Armed(row)
@@ -149,15 +182,11 @@ local function State(row, tip)
 	end
 	local quantity, duration = Quantity(row), Duration()
 	local deposit = Deposit(row, duration, quantity)
+	local note, other = ThinLines(row)
 	if tip then
-		if quantity > 1 then
-			tip[1] = string.format("Posts %d at %s each (%s).", quantity, ns.Money(price), ns.Money(price * quantity))
-		elseif row.count > 1 then
-			tip[1] = string.format("Posts one of your %d for %s.", row.count, ns.Money(price))
-		else
-			tip[1] = "Posts it for " .. ns.Money(price) .. "."
-		end
-		tip[2] = source == "listed" and "The cheapest listed now."
+		tip[1] = PostsLine(row, price, quantity)
+		tip[2] = note
+			or source == "listed" and "The cheapest listed now."
 			or ("None listed now: the last price seen here, " .. ns.Ago(GetServerTime() - seen) .. ".")
 		tip[3] = DURATIONS[duration]
 			.. (deposit and (", deposit " .. ns.Money(deposit)) or "")
@@ -169,13 +198,17 @@ local function State(row, tip)
 		end
 		return "Post", false
 	end
-	local vendor = VendorPrice(row.itemID)
 	if Armed(row) then
 		if tip then
-			tip[#tip + 1] = ns.Orange("Click again to post it below what a vendor pays.")
+			tip[1] = PostsLine(row, armed.price, quantity)
+			tip[2] = ns.Orange("Click again to post it below what a vendor pays.")
 		end
-		return ns.Orange(ns.Money(price)), true, ns.Orange("Confirm")
+		return ns.Orange(ns.Money(armed.price)), true, ns.Orange("Confirm")
 	end
+	if tip and other then
+		tip[#tip + 1] = other
+	end
+	local vendor = VendorPrice(row.itemID)
 	if vendor and price < vendor then
 		if tip then
 			tip[#tip + 1] = ns.Orange("A vendor pays more (" .. ns.Money(vendor) .. " each). Click twice to post.")
@@ -236,6 +269,11 @@ local function ShowRowTip(frame)
 	GameTooltip:SetOwner(frame, "ANCHOR_RIGHT")
 	GameTooltip:SetBagItem(row.bag, row.slotIndex)
 	AddListings(row)
+	local note, other = ThinLines(row)
+	if note then
+		GameTooltip_AddNormalLine(GameTooltip, note, true)
+		GameTooltip_AddNormalLine(GameTooltip, other, true)
+	end
 	GameTooltip:Show()
 end
 
@@ -245,7 +283,9 @@ local function UpdateRow(frame)
 		return
 	end
 	local price = ShownPrice(row)
-	frame.Price:SetText(price and ns.Money(price) or "")
+	local text = price and ns.Money(price) or ""
+	local warn = select(3, ThinLines(row))
+	frame.Price:SetText(warn and ns.Orange(text) or text)
 	local text, enabled, fallback = State(row)
 	if text ~= frame.text or fallback ~= frame.fallback then
 		frame.text, frame.fallback = text, fallback
@@ -420,7 +460,7 @@ local function Post(row, price)
 	end
 end
 
-local function OnPostClick(row)
+local function OnPostClick(row, mouseButton)
 	if not row then
 		return
 	end
@@ -441,7 +481,7 @@ local function OnPostClick(row)
 		end
 		return
 	end
-	local price = PostPrice(row)
+	local price = PostPrice(row, mouseButton == "RightButton" or IsShiftKeyDown())
 	if not price then
 		return
 	end
@@ -449,9 +489,16 @@ local function OnPostClick(row)
 	if deposit and deposit > GetMoney() then
 		return
 	end
+	-- The second click posts what the button shows, whichever click armed it.
+	if Armed(row) then
+		price = armed.price
+		armed = nil
+		Post(row, price)
+		return
+	end
 	local vendor = VendorPrice(row.itemID)
-	if vendor and price < vendor and not Armed(row) then
-		local mine = { group = row.group, untilTime = ns.Now() + ns.CONFIRM_SECONDS }
+	if vendor and price < vendor then
+		local mine = { group = row.group, price = price, untilTime = ns.Now() + ns.CONFIRM_SECONDS }
 		armed = mine
 		C_Timer.After(ns.CONFIRM_SECONDS, function()
 			if armed == mine then
@@ -485,8 +532,9 @@ local function BuildRow(frame)
 	post:SetHighlightFontObject(GameFontHighlightSmall)
 	post:SetDisabledFontObject(GameFontDisableSmall)
 	post:SetMotionScriptsWhileDisabled(true)
-	post:SetScript("OnClick", function()
-		OnPostClick(frame.row)
+	post:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+	post:SetScript("OnClick", function(_, mouseButton)
+		OnPostClick(frame.row, mouseButton)
 	end)
 	post:SetScript("OnEnter", function()
 		if frame.slot then
@@ -656,7 +704,7 @@ end
 local function UpdateHint()
 	hint:SetText(
 		string.format(
-			"Rest the mouse on an item for its price, then click Post: the cheapest price listed, for %s.",
+			"Rest the mouse on an item for its price, then click Post to list it at that price, for %s.",
 			DURATIONS[Duration()]:lower()
 		)
 	)
