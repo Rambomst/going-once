@@ -81,6 +81,7 @@ local DEFAULTS = {
 	tooltipPrices = true,
 	sellList = true,
 	postAboveFew = true,
+	hideJunk = true,
 }
 
 local db
@@ -125,6 +126,9 @@ local late
 -- Gear waiting for a second click: { key, auctionID, untilTime }.
 local confirming
 local bought = {}
+-- Gear bought several at a time: how many are still to buy, by item key. Each takes a click of its own, as PlaceBid
+-- takes one auction and only from a click.
+local batches = {}
 -- Set when a new browse search starts, so its results may scroll the list to the top.
 local freshBrowse = false
 -- How far down the list is scrolled (0 to 1), what that was before the frame at scrollAt, and when it last moved.
@@ -709,6 +713,10 @@ local function Succeed(p)
 	Log("bought", p.key)
 	Finish(p)
 	Announce(p)
+	local left = p.kind == "item" and batches[p.key]
+	if left then
+		batches[p.key] = left > 1 and left - 1 or nil
+	end
 	if p.kind == "commodity" and p.quantity == 1 and db.announce and not db.amountTip then
 		db.amountTip = true
 		Print("to buy more than one, right-click or Shift-click a trade good's Buy button.")
@@ -967,7 +975,11 @@ local function AskAmount(slot)
 		amountBox:SetScript("OnEnterPressed", function(self)
 			local amount = tonumber(self:GetText())
 			if amount and amount > 0 then
-				db.amounts[self.itemID] = amount > 1 and amount or nil
+				if self.gearKey then
+					batches[self.gearKey] = amount > 1 and amount or nil
+				else
+					db.amounts[self.itemID] = amount > 1 and amount or nil
+				end
 			end
 			self:ClearFocus()
 			CloseAmountBox()
@@ -980,15 +992,24 @@ local function AskAmount(slot)
 	end
 	amountBox.slot = slot
 	amountBox.itemID = slot.rowData.itemKey.itemID
+	-- Gear's amount lasts until those are bought; a trade good's is kept.
+	local gearKey = not slot:Commodity() and slot.key or nil
+	amountBox.gearKey = gearKey
 	amountBox:ClearAllPoints()
 	amountBox:SetPoint("RIGHT", slot.button, "LEFT", -6, 0)
-	amountBox:SetText(tostring(Amount(amountBox.itemID)))
+	amountBox:SetText(tostring(gearKey and (batches[gearKey] or 1) or Amount(amountBox.itemID)))
 	amountBox:Show()
 	amountBox:SetFocus()
 	amountBox:HighlightText()
 	GameTooltip:SetOwner(amountBox, "ANCHOR_TOP")
 	GameTooltip_SetTitle(GameTooltip, "How many to buy")
-	GameTooltip_AddNormalLine(GameTooltip, "Type an amount and press Enter. It is kept for this item.", true)
+	GameTooltip_AddNormalLine(
+		GameTooltip,
+		gearKey
+				and "Type an amount and press Enter. Gear goes one per click, cheapest first, and the button counts down."
+			or "Type an amount and press Enter. It is kept for this item.",
+		true
+	)
 	GameTooltip:Show()
 end
 
@@ -1082,9 +1103,7 @@ function Slot:OnClick(mouseButton)
 	end
 	-- Shift-click picks an amount at a vendor too.
 	if mouseButton == "RightButton" or IsShiftKeyDown() then
-		if commodity then
-			AskAmount(self)
-		end
+		AskAmount(self)
 		return
 	end
 	if ns.posting then
@@ -1116,6 +1135,33 @@ end
 
 local BOUGHT = Green("Bought")
 local BUY_ANYWAY = Orange("Buy")
+local CHOOSE_AMOUNT = HIGHLIGHT_FONT_COLOR:WrapTextInColorCode("Right-click or Shift-click to choose how many.")
+
+-- The cheapest `amount` of a gear read's listings, your own left out: their total, and whether there were that many.
+local function EstimateGear(offer, amount)
+	local total, left = 0, amount
+	for _, listing in ipairs(offer and offer.listings or {}) do
+		if not listing.own then
+			local take = math.min(left, listing.quantity)
+			total = total + take * listing.price
+			left = left - take
+			if left == 0 then
+				return total, true
+			end
+		end
+	end
+	return total, false
+end
+
+-- A gear tooltip's last lines: how many of a batch are left to buy, and how to choose that.
+local function AddBatchLines(tip, offer, left)
+	if left then
+		local total, enough = EstimateGear(offer, left)
+		tip[#tip + 1] = enough and string.format("Buying %d, one per click: about %s in all.", left, Money(total))
+			or string.format("Buying %d, one per click.", left)
+	end
+	tip[#tip + 1] = CHOOSE_AMOUNT
+end
 
 -- The button's text, whether it can be clicked, and a shorter text for when the first does not fit. The lines
 -- that explain it go into `tip` when one is given: only the tooltip needs them, and most calls come from a redraw.
@@ -1190,7 +1236,7 @@ function Slot:State(tip)
 		local affordable = cost <= money
 		if tip then
 			tip[1] = amount > 1 and string.format("Buys %d, cheapest first.", amount) or "Buys one."
-			tip[2] = HIGHLIGHT_FONT_COLOR:WrapTextInColorCode("Right-click or Shift-click to choose how many.")
+			tip[2] = CHOOSE_AMOUNT
 			if not read then
 				tip[3] = "Click to check the price first."
 			elseif enough then
@@ -1209,6 +1255,8 @@ function Slot:State(tip)
 		return label, affordable
 	end
 
+	local left = batches[key]
+	local buy = left and ("Buy (" .. left .. ")") or "Buy"
 	if p then
 		if tip then
 			tip[1] = "Buying..."
@@ -1230,7 +1278,7 @@ function Slot:State(tip)
 			if tip then
 				tip[2] = Red("You don't have enough gold.")
 			end
-			return "Buy", false
+			return buy, false
 		end
 		if confirming and confirming.key == key and confirming.auctionID == offer.auctionID then
 			if tip then
@@ -1251,8 +1299,9 @@ function Slot:State(tip)
 			else
 				tip[2] = Green("Click to buy.")
 			end
+			AddBatchLines(tip, offer, left)
 		end
-		return "Buy", true
+		return buy, true
 	end
 	if offer and Known(offer) and offer.state == "none" then
 		if tip then
@@ -1270,8 +1319,9 @@ function Slot:State(tip)
 	end
 	if tip then
 		tip[1] = "Click to find the cheapest."
+		AddBatchLines(tip, offer, left)
 	end
-	return "Buy", true
+	return buy, true
 end
 
 -- A hidden button keeps its text and state, so only a change is written to it.
@@ -1614,6 +1664,7 @@ local function Reset()
 	wipe(commodityOffers)
 	wipe(kinds)
 	wipe(bought)
+	wipe(batches)
 	if amountBox then
 		amountBox:Hide()
 	end
@@ -1783,6 +1834,8 @@ local function RegisterSettings()
 		"Post above a few cheap listings",
 		"When a few listings (a quarter of all listed at most) sit under a jump in price of a quarter or more, Post uses the price above the jump: the next buyer takes those few anyway. Off: Post uses the cheapest and warns. Either way, right-click or Shift-click Post for the other price."
 	)
+
+	Checkbox("hideJunk", "Hide junk in the Post list", "Gray items stay off the Post list: a vendor buys them.")
 
 	Checkbox("announce", "Chat lines", "A chat line after every purchase, post and scan, with the item and the price.")
 

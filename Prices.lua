@@ -765,6 +765,7 @@ end
 function ns.SettingsChanged()
 	UpdateStatus()
 	ns.UpdateSellShown()
+	ns.RebuildSell()
 end
 
 ---------------------------------------------------------------------------------------------------------------

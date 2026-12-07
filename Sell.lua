@@ -638,7 +638,7 @@ local function Gather()
 	for bag = Enum.BagIndex.Backpack, Enum.BagIndex.ReagentBag do
 		for slotIndex = 1, C_Container.GetContainerNumSlots(bag) do
 			local info = C_Container.GetContainerItemInfo(bag, slotIndex)
-			if info and info.itemID then
+			if info and info.itemID and not (ns.db.hideJunk and info.quality == Enum.ItemQuality.Poor) then
 				local location = ItemLocation:CreateFromBagAndSlot(bag, slotIndex)
 				if C_AuctionHouse.IsSellItemValid(location, false) then
 					local status = C_AuctionHouse.GetItemCommodityStatus(location)
@@ -672,6 +672,11 @@ local function ScheduleRebuild(delay)
 		rebuildPending = false
 		Rebuild()
 	end)
+end
+
+-- A setting may change what the list holds.
+function ns.RebuildSell()
+	ScheduleRebuild(0)
 end
 
 function Rebuild()

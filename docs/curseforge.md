@@ -2,8 +2,8 @@
 
 Paste these into the project settings. The repository is the source of truth; edit here first.
 
-The project has the summary below and the v1.3.0 description (saved 2026-12-07). The description below adds v1.4.0's
-posting above a few cheap listings (the Post list line and the settings line) and is not on the project yet.
+The project has the summary below and the v1.3.0 description (saved 2026-12-07). The description below adds v1.4.0
+(the Gear line, the Post list line and the settings line) and is not on the project yet.
 CurseForge's description editor is a Markdown source box that keeps each paragraph and list item on one line: clear it
 and type the section below with its lines unwrapped, rather than pasting the wrapped text over it.
 
@@ -17,7 +17,8 @@ Buying from the auction house takes a click on the item, a wait for its auctions
 confirmation. **Going Once** adds a **Buy** column to Blizzard's browse list instead, with a button for every row:
 
 - **Gear:** hover the row, click Buy, and the cheapest is yours at its buyout price. Gear at or above an amount you
-  choose, and gear that now costs more than the list shows, asks for a second click first.
+  choose, and gear that now costs more than the list shows, asks for a second click first. To buy several,
+  right-click or Shift-click the button for how many: each click buys the next one and the button counts down.
 - **Trade goods:** one click buys at the listed price. Right-click or Shift-click the button to choose how many to
   buy, remembered for each item. If the price went up, the button shows the total and waits for your second click.
 - **The tooltip** says what a click will do, and **a chat line** says what each purchase cost.
@@ -36,7 +37,7 @@ It also keeps the prices it sees:
 
 Settings are in Options, AddOns, Going Once, or type **/goingonce**: buying trade goods on one click, the amount from
 which gear needs a second click (any amount in gold, silver and copper), the scan on open, tooltip prices, the Post
-list, posting above a few cheap listings and the chat lines.
+list, posting above a few cheap listings, hiding junk from the Post list and the chat lines.
 
 Every purchase and post still takes a click, as Blizzard requires. Going Once works in Blizzard's own auction house
 window, alongside Auctionator or on its own.

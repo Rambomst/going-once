@@ -15,6 +15,9 @@ one apart, shows them on item tooltips, and puts a **Post** list beside the Sell
 - **Gear and other single items:** resting the mouse on a row reads its auctions, and one click buys the cheapest
   at its buyout price. It asks for a second click when the cheapest now costs more than the list shows, or costs
   at least an amount you choose (50 gold to start with).
+- **Several of one gear item:** right-click or Shift-click its button to choose how many. Blizzard takes gear one
+  purchase per click, so each click buys the next cheapest and the button counts down, `Buy (3)`, `Buy (2)`; its
+  tooltip gives about what the rest cost.
 - **Trade goods:** the button says `Buy`, or `Buy 20` for a stack. A click asks the auction house for the price.
   If every unit costs what the list shows, that click buys; if they cost more, the button shows the total and
   the next click buys. Right-click or Shift-click the button to choose how many to buy, remembered for each item.
@@ -82,6 +85,7 @@ In Options, AddOns, Going Once, or type `/goingonce`:
 - **Auction prices in item tooltips** (on).
 - **Post list beside the Sell tab** (on).
 - **Post above a few cheap listings** (on): off, Post uses the cheapest and warns instead.
+- **Hide junk in the Post list** (on): gray items stay off it, since a vendor buys them.
 - **Chat lines** (on): after each purchase, post and scan.
 - **Saved trade good amounts:** Forget puts every trade good back to buying one at a time.
 

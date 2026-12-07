@@ -32,7 +32,7 @@ Fake.keyOf = keyOf
 -- spec.browsePage: rows in each page of a browse search's answer (default: all at once); the rest come one page per
 -- RequestMoreBrowseResults, with AUCTION_HOUSE_BROWSE_RESULTS_ADDED. spec.browseLostPages: how many page requests
 -- go unanswered first.
--- spec.bags: what bag 0 holds, slot by slot: { { itemID, count, name?, commodity?, bound?, vendor? } };
+-- spec.bags: what bag 0 holds, slot by slot: { { itemID, count, name?, commodity?, bound?, vendor?, quality? } };
 -- spec.reagentBag: the same for an equipped reagent bag (bag 5). Posting takes from them and lists what it posts as
 -- your own. spec.postWarning: a post needs its confirmation, as before the weekly maintenance; spec.postError: the
 -- server takes no posts; spec.postRefuse: an error code a post is answered with.
@@ -79,7 +79,7 @@ function Fake.install(sim, spec)
 	local function fill(list)
 		local bag = {}
 		for slot, b in ipairs(list) do
-			bag[slot] = { itemID = b.itemID, count = b.count or 1, bound = b.bound }
+			bag[slot] = { itemID = b.itemID, count = b.count or 1, bound = b.bound, quality = b.quality }
 			local info = self.info[b.itemID]
 			if not info then
 				info = {
@@ -510,7 +510,7 @@ function Fake.install(sim, spec)
 			iconFileID = 134400,
 			stackCount = b.count,
 			isLocked = false,
-			quality = 2,
+			quality = b.quality or 2,
 			isReadable = false,
 			hasLoot = false,
 			hyperlink = itemLink(b.itemID),
