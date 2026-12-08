@@ -739,9 +739,17 @@ function ns.SellShown()
 	return panel ~= nil and panel:IsVisible()
 end
 
+-- Whether the auction house shows its Sell tab, with or without the Post list.
+function ns.SellTabOpen()
+	return AuctionHouseFrame ~= nil and AuctionHouseFrame:IsShown() and SellTabShown() or false
+end
+
 -- Blizzard swaps its item and trade good sell frames as the item changes: one hides as the other shows.
 local function SellFrameChanged()
-	C_Timer.After(0, ns.UpdateSellShown)
+	C_Timer.After(0, function()
+		ns.UpdateSellShown()
+		ns.SellTabChanged()
+	end)
 end
 
 function ns.SetUpSell()

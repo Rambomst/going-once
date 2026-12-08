@@ -46,7 +46,8 @@ local realm
 local openHouse
 -- Whether a search was sent since the auction house opened: then it does not scan on its own.
 local searched = false
--- The scan in flight: { ours, house, items, rows, count, started, sent, answered, awaiting, askedAt, tries, held }.
+-- The scan in flight: { ours, house, items, rows, count, started, sent, answered, awaiting, askedAt, tries, held,
+-- paused (by a click), sellOK (a click let it go on while the Sell tab is open) }.
 local scan
 -- A browse search other than a scan, recorded as it is answered.
 local capture
@@ -344,6 +345,13 @@ function ns.ScanStarting()
 	return scan ~= nil and scan.sent and not scan.answered or false
 end
 
+-- Whether our scan waits until the player lets it go on: they paused it with a click, or the Sell tab is open and
+-- they have not clicked it on there. Blizzard's Create Auction button is disabled while any request is unanswered,
+-- so a page out would keep it greyed out.
+local function Paused(s)
+	return s.ours and (s.paused or (ns.SellTabOpen() and not s.sellOK)) or false
+end
+
 local function OtherScanner()
 	for _, name in ipairs(SCANNERS) do
 		if C_AddOns.IsAddOnLoaded(name) then
@@ -434,6 +442,11 @@ end
 -- Sends the scan's search, or asks for its next page.
 local function Ask()
 	local s = scan
+	if Paused(s) then
+		s.held = "paused"
+		UpdateStatus()
+		return
+	end
 	-- The browse refresh a read causes, or the answer to an earlier search (Blizzard's favorites as the auction house
 	-- opens), could pass for the scan's first answer, so the scan's search waits them out. Reads wait for the scan,
 	-- so none comes later.
@@ -534,6 +547,7 @@ function ns.StartScan(manual)
 	end
 	stopped = nil
 	scan = NewTarget(true)
+	scan.sellOK = manual and ns.SellTabOpen() or nil
 	ns.Log("scan", openHouse, manual and "click" or "on open")
 	if not manual and not ns.db.scanTip then
 		ns.db.scanTip = true
@@ -545,6 +559,49 @@ function ns.StartScan(manual)
 		)
 	end
 	Ask()
+	UpdateStatus()
+end
+
+-- A click on the status line: pauses our scan, lets a paused one go on (while the Sell tab is open too), or starts
+-- one. Another addon's scan is not ours to pause.
+local function ClickScan()
+	local s = scan
+	if not s then
+		ns.StartScan(true)
+		return
+	end
+	if not s.ours then
+		return
+	end
+	if Paused(s) then
+		s.paused = nil
+		s.sellOK = ns.SellTabOpen() or nil
+		ns.Log("scan goes on")
+		-- Otherwise what holds it (a page out, the player, the throttle) asks again when it is done.
+		if s.held == "paused" then
+			Ask()
+		end
+	else
+		s.paused = true
+		ns.Log("scan paused")
+	end
+	UpdateStatus()
+end
+
+-- The Sell tab opened or closed. Closing it lets a scan it paused go on; one clicked on while it was open pauses
+-- again the next time it opens.
+function ns.SellTabChanged()
+	local s = scan
+	if not s then
+		return
+	end
+	if not ns.SellTabOpen() then
+		s.sellOK = nil
+		-- Not as the whole auction house closes: the scan stops then.
+		if s.held == "paused" and not Paused(s) and AuctionHouseFrame:IsShown() then
+			Ask()
+		end
+	end
 	UpdateStatus()
 end
 
@@ -659,22 +716,33 @@ end
 -- Status line: under the list, right of your gold
 ---------------------------------------------------------------------------------------------------------------
 
+-- How far the scan is. Rows come at a steady pace, so the last full scan's rows tell it as a share.
+local function Progress(s)
+	local last = House(s.house)
+	local total = last and last.scannedRows
+	if total and total > 0 then
+		return string.format("%d%%", math.min(99, math.floor(s.rowCount * 100 / total)))
+	end
+	return Count(s.count) .. " items"
+end
+
 local function StatusText()
 	if not openHouse then
 		return ""
 	end
 	local name = HouseName(openHouse)
-	if scan then
-		-- Rows come at a steady pace, so the last full scan's rows tell how far along this one is.
-		local last = House(scan.house)
-		local total = last and last.scannedRows
-		if total and total > 0 then
-			return string.format("Scanning the %s: %d%%", name, math.min(99, math.floor(scan.rowCount * 100 / total)))
-		end
-		return string.format("Scanning the %s: %s items", name, Count(scan.count))
+	local s = scan
+	if s and not s.ours then
+		return string.format("Scanning the %s: %s", name, Progress(s))
+	elseif s and Paused(s) then
+		-- Without the house's name, so the Sell tab's reason fits the line.
+		local at = s.rowCount > 0 and (" at " .. Progress(s)) or ""
+		return string.format("Scan paused%s%s. Click to go on.", at, s.paused and "" or " while you sell")
+	elseif s then
+		return string.format("Scanning the %s: %s. Click to pause.", name, Progress(s))
 	end
 	if stopped and stopped.house == openHouse then
-		return string.format("Scan of the %s stopped at %s items. Click to finish it.", name, Count(stopped.count))
+		return string.format("Scan of the %s stopped at %s items. Click to scan again.", name, Count(stopped.count))
 	end
 	local house = House(openHouse)
 	if house and house.scanned then
@@ -721,12 +789,17 @@ local function ShowStatusTip()
 	if not other then
 		GameTooltip_AddNormalLine(
 			GameTooltip,
-			"The auction house sends its list 500 rows at a time, so a scan takes a while. Buying and posting go first: the scan waits for them and then goes on.",
+			"The auction house sends its list 500 rows at a time, so a scan takes a while. It waits while you buy, and pauses while the Sell tab is open, so posting never waits for it.",
 			true
 		)
 	end
-	if not scan then
+	local s = scan
+	if not s then
 		GameTooltip_AddNormalLine(GameTooltip, ns.Green("Click to scan now."))
+	elseif s.ours and Paused(s) then
+		GameTooltip_AddNormalLine(GameTooltip, ns.Green("Click to go on with the scan."))
+	elseif s.ours then
+		GameTooltip_AddNormalLine(GameTooltip, ns.Green("Click to pause the scan."))
 	end
 	GameTooltip:AddLine("Settings: /goingonce", 0.5, 0.5, 0.5)
 	GameTooltip:Show()
@@ -746,7 +819,7 @@ function ns.SetUpStatus()
 	text:SetWordWrap(false)
 	status.Text = text
 	status:SetScript("OnClick", function()
-		ns.StartScan(true)
+		ClickScan()
 		if GameTooltip:IsOwned(status) then
 			ShowStatusTip()
 		end

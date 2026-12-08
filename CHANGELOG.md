@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.4.1
+
+- **Click the scan's line to pause it**, and click again to let it go on from where it stopped. While it scans, the
+  line says so.
+- **The scan pauses while the Sell tab is open**, so it no longer gets in the way of posting. It goes on when you
+  leave the Sell tab, or right away if you click its line.
+- A scan stopped by a search of your own now says "Click to scan again", since a click starts it over.
+
 ## v1.4.0
 
 - **Post looks past a few cheap listings.** When a few (a quarter of all listed at most) sit under a jump in price

@@ -1668,11 +1668,12 @@ local function ourCalls(s, name)
 	return at
 end
 
--- 240 rows in four pages of 60. Blizzard's list asks for more by itself while fewer than 30 rows are left below the
--- last it shows, so with shorter pages it would finish a scan that Going Once holds; in game a page is 500 rows.
-local function bigScan()
+-- 240 rows in four pages of 60, or more with more fillers. Blizzard's list asks for more by itself while fewer than 30
+-- rows are left below the last it shows, so with shorter pages it would finish a scan that Going Once holds; in game
+-- a page is 500 rows.
+local function bigScan(fillerCount)
 	local items = deepcopy(SPEC.items)
-	for _, item in ipairs(fillers(232)) do
+	for _, item in ipairs(fillers(fillerCount or 232)) do
 		items[#items + 1] = item
 	end
 	return { items = items, browsePage = 60, latency = 0.5 }
@@ -1728,9 +1729,34 @@ test("the status line shows how far a scan is against the last one", function()
 	eq(s:house("Horde").scannedRows, 240, "the rows of the last scan are kept")
 	s.sim:click(s.G.GoingOnceScanStatus)
 	s.server:tick(0.7)
-	eq(s:status(), "Scanning the Horde auction house: 25%", "a quarter in")
+	eq(s:status(), "Scanning the Horde auction house: 25%. Click to pause.", "a quarter in")
 	s.server:tick(3)
 	ok(s:status():find("prices: 240 items", 1, true), "done: " .. s:status())
+	noAddonErrors(s)
+end)
+
+-- A player found no way to pause a scan from its line (2026-12-08).
+test("a click on the status line pauses the scan, and another lets it go on", function()
+	local s = open({ noSearch = true, spec = bigScan() })
+	firstPage(s)
+	eq(s:status(), "Scanning the Horde auction house: 60 items. Click to pause.", "says a click pauses it")
+	s.sim:hover(s.G.GoingOnceScanStatus)
+	ok(s:tooltip():find("Click to pause the scan.", 1, true), "tooltip: " .. s:tooltip())
+	s.sim:click(s.G.GoingOnceScanStatus)
+	ok(s:tooltip():find("Click to go on with the scan.", 1, true), "tooltip after the click: " .. s:tooltip())
+	-- The page asked for before the click still comes.
+	s.server:tick(1)
+	eq(s:status(), "Scan paused at 120 items. Click to go on.", "paused")
+	local pages = s.server:countOurs("RequestMoreBrowseResults")
+	s.server:tick(6)
+	eq(s.server:countOurs("RequestMoreBrowseResults"), pages, "no page while paused")
+	s.sim:click(s.G.GoingOnceScanStatus)
+	s.server:tick(0.1)
+	eq(s.server:countOurs("RequestMoreBrowseResults"), pages + 1, "the next page at once")
+	s.server:tick(3)
+	ok(s:status():find("Horde auction house prices: 240 items", 1, true), "then it finished: " .. s:status())
+	eq(#s.server.browse, 240, "every page came")
+	eq(s:house("Horde").scannedRows, 240, "kept as a whole scan")
 	noAddonErrors(s)
 end)
 
@@ -2198,14 +2224,69 @@ test("a right-click below what a vendor pays arms, and the next click posts at t
 	noAddonErrors(s)
 end)
 
-test("a post during a scan goes out, and the scan finishes after", function()
+-- Blizzard's Create Auction button is greyed out while any request is unanswered, and a scan's pages kept it so; a
+-- player found the scan in the way of posting (2026-12-08).
+test("the scan pauses while the Sell tab is open, so posting never waits for it, and goes on after", function()
 	local s = selling({ spec = bigScan() })
-	ok(s:status():find("Scanning", 1, true), "still scanning: " .. s:status())
+	ok(s:status():find("^Scan paused at %d+ items while you sell%. Click to go on%.$"), "paused: " .. s:status())
+	-- A page asked for before the tab opened still comes.
+	s.server:tick(1)
+	local pages = s.server:countOurs("RequestMoreBrowseResults")
 	s:hoverPost(118, 0.8)
 	s:clickPost(118, 1.2)
 	ok(s:chat():find("posted 5", 1, true), "posted: " .. s:chat())
+	s.server:tick(5)
+	eq(s.server:countOurs("RequestMoreBrowseResults"), pages, "no page while the Sell tab is open")
+	s.sim:click(s.G.AuctionHouseFrame.BuyTab)
 	s.server:tick(4)
 	ok(s:status():find("Horde auction house prices: 240 items", 1, true), "the scan finished: " .. s:status())
+	noAddonErrors(s)
+end)
+
+test("on the Sell tab a click lets the scan go on there, until the tab opens again", function()
+	-- 720 rows, twelve pages: more than the test lets it ask for.
+	local s = selling({ spec = bigScan(712) })
+	ok(s:status():find("while you sell", 1, true), "paused: " .. s:status())
+	s.sim:click(s.G.GoingOnceScanStatus)
+	s.server:tick(1.2)
+	ok(s:status():find("^Scanning the Horde auction house: %d+ items%. Click to pause%.$"), "goes on: " .. s:status())
+	local before = s.server:countOurs("RequestMoreBrowseResults")
+	s.sim:click(s.G.AuctionHouseFrame.BuyTab)
+	s.server:tick(0.6)
+	s:openSell()
+	ok(s:status():find("while you sell", 1, true), "paused again: " .. s:status())
+	s.server:tick(1)
+	local pages = s.server:countOurs("RequestMoreBrowseResults")
+	ok(pages > before, "it went on in between")
+	s.server:tick(5)
+	eq(s.server:countOurs("RequestMoreBrowseResults"), pages, "and then waits")
+	noAddonErrors(s)
+end)
+
+test("the scan on open waits while the Sell tab is open, and starts once it closes", function()
+	local s = open({ noSearch = true, spec = PAGED })
+	s:openSell()
+	s.server:tick(2)
+	eq(s.server:count("SendBrowseQuery"), 0, "no search on the Sell tab")
+	eq(s:status(), "Scan paused while you sell. Click to go on.", "says so")
+	s.sim:click(s.G.AuctionHouseFrame.BuyTab)
+	s.server:tick(2)
+	ok(s:status():find("Horde auction house prices: 8 items", 1, true), "scanned: " .. s:status())
+	noAddonErrors(s)
+end)
+
+-- Blizzard's frame hides before AUCTION_HOUSE_CLOSED when the player closes it, and the Sell tab hides with it.
+test("closing the auction house on the Sell tab asks for no more pages", function()
+	local s = selling({ spec = bigScan() })
+	s.server:tick(1)
+	local pages = s.server:countOurs("RequestMoreBrowseResults")
+	s.sim.run(function()
+		s.G.HideUIPanel(s.G.AuctionHouseFrame)
+	end)
+	s.server:tick(1)
+	eq(s.server:countOurs("RequestMoreBrowseResults"), pages, "no page as it closes")
+	s.server:fire("AUCTION_HOUSE_CLOSED")
+	s.server:tick(0.2)
 	noAddonErrors(s)
 end)
 

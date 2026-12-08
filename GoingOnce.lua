@@ -1820,7 +1820,7 @@ local function RegisterSettings()
 	Checkbox(
 		"scanOnOpen",
 		"Scan prices when the auction house opens",
-		"Going Once reads every item's cheapest price and how many are listed, in a few seconds, at most every 15 minutes for each auction house. Hold Shift as you open it to skip. While Auctionator or AHDB is loaded, Going Once keeps the prices their scans find instead."
+		"Going Once reads every item's cheapest price and how many are listed, at most every 15 minutes for each auction house. The scan pauses while the Sell tab is open, and a click on the line under the list pauses it or lets it go on. Hold Shift as you open the auction house to skip it. While Auctionator or AHDB is loaded, Going Once keeps the prices their scans find instead."
 	)
 
 	Checkbox(

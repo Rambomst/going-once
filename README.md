@@ -30,9 +30,10 @@ one apart, shows them on item tooltips, and puts a **Post** list beside the Sell
 
 - **A scan when the auction house opens** reads every item's cheapest price and how many are listed, at most every
   15 minutes for each house. The auction house sends its list 500 rows at a time, about two pages a second, so a
-  busy house takes half a minute or so. Buying and posting go first meanwhile: the scan waits for them and then goes
-  on. The line under the list shows how far it is, or how old the prices are; click it to scan again. Hold Shift as
-  you open the auction house to skip the scan.
+  busy house takes half a minute or so. Buying goes first meanwhile: the scan waits for it and then goes on. While
+  the Sell tab is open the scan pauses, so posting never waits for it, and it goes on when you leave the tab. The
+  line under the list shows how far it is, or how old the prices are: click it to pause the scan or let it go on,
+  or to scan again. Hold Shift as you open the auction house to skip the scan.
 - **Your searches count too:** every search you make, and every row you rest the mouse on, updates the prices of
   what it shows.
 - **Your faction's house and the neutral one are kept apart.** The auction houses of Booty Bay, Gadgetzan and
@@ -164,6 +165,10 @@ The auction house rules it is built on:
   3 seconds after a read (a click to buy what it priced may follow), and picks up from the same page. Reads wait
   only for the scan's first answer, and the scan's search waits until the refresh of the last read has come: either
   could otherwise pass for the other.
+- Blizzard's Create Auction button is greyed out whenever `C_AuctionHouse.IsThrottledMessageSystemReady()` says no,
+  and a scan asks for a page about twice a second, so a scan sends nothing while the Sell tab is open unless a click
+  on its line lets it go on there (until the tab next opens). A paused scan picks up from the same page with
+  `RequestMoreBrowseResults`, as long as no other browse search has replaced its results; one that has stops it.
 - One row of an item's auctions can hold several at one price (its `quantity`), and its `buyoutAmount` is one
   item's: Blizzard's sell frame prices a post from it per item, and its Buyout button bids exactly that, for one.
 - The house comes from the auctioneer as the auction house opens: Alliance or Horde at a faction house, no faction
