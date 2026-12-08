@@ -2,8 +2,7 @@
 
 Paste these into the project settings. The repository is the source of truth; edit here first.
 
-The project has the summary below and the v1.3.0 description (saved 2026-12-07). The description below adds v1.4.0
-(the Gear line, the Post list line and the settings line) and is not on the project yet.
+The project has the summary below (saved 2026-12-07) and the v1.4.0 description below (saved 2026-12-08).
 CurseForge's description editor is a Markdown source box that keeps each paragraph and list item on one line: clear it
 and type the section below with its lines unwrapped, rather than pasting the wrapped text over it.
 
@@ -77,6 +76,6 @@ after a purchase, and the settings page.
 
 ## Wago Addons
 
-https://addons.wago.io/addons/going-once has the same summary and v1.3.0 description (saved 2026-12-07). They are in its
+https://addons.wago.io/addons/going-once has the same summary and v1.4.0 description (saved 2026-12-08). They are in its
 Settings, General: the description is a Markdown code editor with Write and Preview tabs (type each line, Enter
 between lines), saved with Save changes. Wago keeps the badge's HTML as typed.
