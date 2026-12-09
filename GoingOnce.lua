@@ -957,19 +957,20 @@ local function CloseAmountBox()
 	if not amountBox or not amountBox:IsShown() then
 		return
 	end
-	local slot = amountBox.slot
-	amountBox.slot = nil
+	local closed = amountBox.closed
+	amountBox.set, amountBox.closed = nil, nil
 	amountBox:Hide()
 	if GameTooltip:IsOwned(amountBox) then
 		GameTooltip_Hide()
 	end
-	RefreshAll()
-	if slot and slot.button:IsVisible() and slot.button:IsMouseOver() then
-		slot:ShowTooltip()
+	if closed then
+		closed()
 	end
 end
 
-local function AskAmount(slot)
+-- The amount box left of `button`, holding `initial`: Enter hands what was typed to `set`, and `closed` runs as it
+-- closes either way. The Buy column and the Post list share it.
+local function OpenAmountBox(button, initial, title, text, set, closed)
 	if not amountBox then
 		amountBox = CreateFrame("EditBox", nil, UIParent, "InputBoxTemplate")
 		amountBox:SetSize(46, 20)
@@ -980,12 +981,8 @@ local function AskAmount(slot)
 		amountBox:SetJustifyH("CENTER")
 		amountBox:SetScript("OnEnterPressed", function(self)
 			local amount = tonumber(self:GetText())
-			if amount and amount > 0 then
-				if self.gearKey then
-					batches[self.gearKey] = amount > 1 and amount or nil
-				else
-					db.amounts[self.itemID] = amount > 1 and amount or nil
-				end
+			if amount and amount > 0 and self.set then
+				self.set(amount)
 			end
 			self:ClearFocus()
 			CloseAmountBox()
@@ -996,27 +993,46 @@ local function AskAmount(slot)
 		end)
 		amountBox:SetScript("OnEditFocusLost", CloseAmountBox)
 	end
-	amountBox.slot = slot
-	amountBox.itemID = slot.rowData.itemKey.itemID
-	-- Gear's amount lasts until those are bought; a trade good's is kept.
-	local gearKey = not slot:Commodity() and slot.key or nil
-	amountBox.gearKey = gearKey
+	CloseAmountBox()
+	amountBox.set, amountBox.closed = set, closed
 	amountBox:ClearAllPoints()
-	amountBox:SetPoint("RIGHT", slot.button, "LEFT", -6, 0)
-	amountBox:SetText(tostring(gearKey and (batches[gearKey] or 1) or Amount(amountBox.itemID)))
+	amountBox:SetPoint("RIGHT", button, "LEFT", -6, 0)
+	amountBox:SetText(tostring(initial))
 	amountBox:Show()
 	amountBox:SetFocus()
 	amountBox:HighlightText()
 	GameTooltip:SetOwner(amountBox, "ANCHOR_TOP")
-	GameTooltip_SetTitle(GameTooltip, "How many to buy")
-	GameTooltip_AddNormalLine(
-		GameTooltip,
+	GameTooltip_SetTitle(GameTooltip, title)
+	GameTooltip_AddNormalLine(GameTooltip, text, true)
+	GameTooltip:Show()
+end
+ns.OpenAmountBox = OpenAmountBox
+
+local function AskAmount(slot)
+	local itemID = slot.rowData.itemKey.itemID
+	-- Gear's amount lasts until those are bought; a trade good's is kept.
+	local gearKey = not slot:Commodity() and slot.key or nil
+	OpenAmountBox(
+		slot.button,
+		gearKey and (batches[gearKey] or 1) or Amount(itemID),
+		"How many to buy",
 		gearKey
 				and "Type an amount and press Enter. Gear goes one per click, cheapest first, and the button counts down."
 			or "Type an amount and press Enter. It is kept for this item.",
-		true
+		function(amount)
+			if gearKey then
+				batches[gearKey] = amount > 1 and amount or nil
+			else
+				db.amounts[itemID] = amount > 1 and amount or nil
+			end
+		end,
+		function()
+			RefreshAll()
+			if slot.button:IsVisible() and slot.button:IsMouseOver() then
+				slot:ShowTooltip()
+			end
+		end
 	)
-	GameTooltip:Show()
 end
 
 ---------------------------------------------------------------------------------------------------------------

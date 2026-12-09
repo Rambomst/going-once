@@ -2,9 +2,12 @@
 
 ## v1.5.0
 
-- **Post sells every copy at once.** With 10 of one bag, one click on Post lists all 10, an auction each, at the
-  cheapest price, and the button counts them up: `3/10`. Ctrl-click Post to list just one. If the auction house
-  stops partway, chat says how many went up, even with chat lines off.
+- **Post several at once, as you buy them.** Right-click Post to choose how many, and the button shows it:
+  `Post (5)`. Ctrl-click Post to post every one you carry. A click still posts one copy of an item, or every trade
+  good you carry. Copies of an item go up as an auction each, and the button counts them: `3/10`. If the auction
+  house stops partway, chat says how many went up, even with chat lines off.
+- **Shift-click Post** posts at the other price when a few cheap listings sit under a jump. A right-click did too
+  before; it now chooses the amount.
 - **The Post list no longer jumps around while you sell.** It used to sort again after every post, by the prices
   you had read since, so rows moved under the mouse. Now it keeps the order it opened with until you next open the
   Sell tab.

@@ -45,18 +45,20 @@ one apart, shows them on item tooltips, and puts a **Post** list beside the Sell
 ### Selling
 
 - **The Post list** beside the Sell tab shows everything in your bags the auction house takes, most valuable first.
-  Rest the mouse on an item, then click Post: it posts every one you carry at the cheapest price listed. A trade
-  good goes up as one listing; several copies of anything else go up as an auction each, and the button counts
-  them. Ctrl-click Post to post just one copy.
+  Rest the mouse on an item, then click Post: a trade good posts every one you carry at the cheapest price listed,
+  anything else one copy.
+- **Post several:** right-click Post to choose how many, as for buying, and the button shows it: `Post (5)`. The
+  amount stays on that item until you close the auction house. Ctrl-click Post to post every one you carry. Copies
+  of an item go up as an auction each, and the button counts them: `3/10`.
 - **Rows stay where they are while you sell.** The list sorts by value when the Sell tab opens and keeps that order
   as you post and as prices come in; it sorts again the next time you open the tab.
 - **Its tooltips list the cheapest listings** the read found, with how many of each and which are yours: under the
   item's own tooltip, and the Post button's.
 - **A few cheap listings don't set the price.** When a few (a quarter of all listed at most) sit under a jump in
   price of a quarter or more, Post uses the price above the jump: the next buyer takes those few anyway. So 3
-  listed at 70s under 40 at 1g 50s post at 1g 50s. The tooltips say what it skipped; right-click or Shift-click
-  Post to post at the cheapest instead. With the setting off, Post uses the cheapest, the row's price turns orange,
-  the tooltips warn that it may sell for more, and the right-click posts above the jump.
+  listed at 70s under 40 at 1g 50s post at 1g 50s. The tooltips say what it skipped; Shift-click Post to post
+  at the cheapest instead. With the setting off, Post uses the cheapest, the row's price turns orange, the tooltips
+  warn that it may sell for more, and the Shift-click posts above the jump.
 - With none listed, it posts at the last price seen at that house. With no price at all, set your own in the Sell
   tab as before: right-click the item in your bags.
 - Below what a vendor pays, it asks for a second click. It posts for as long as the Sell tab's duration says.

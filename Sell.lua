@@ -1,9 +1,9 @@
 -- Going Once: a Post list beside the auction house's Sell tab. It shows what in your bags the auction house takes,
 -- most valuable first, with a Post button each: rest the mouse on a row and Going Once reads what it sells for, then
--- one click posts every one you carry at the cheapest price listed (a Ctrl-click, one copy of an item that is not a
--- trade good), for as long as the Sell tab's duration says. A few cheap listings under a jump in price (offer.thin)
--- are skipped, or only warned about with db.postAboveFew off; a right-click or Shift-click posts at the other of the
--- two prices.
+-- one click posts it at the cheapest price listed (a trade good: every one you carry; anything else: one copy), for
+-- as long as the Sell tab's duration says. A right-click chooses how many a click posts, and a Ctrl-click posts every
+-- one. A few cheap listings under a jump in price (offer.thin) are skipped, or only warned about with
+-- db.postAboveFew off; a Shift-click posts at the other of the two prices.
 --
 -- Posts go to C_AuctionHouse from the click (PostItem and PostCommodity need one), never through Blizzard's sell
 -- frame. The server asks to confirm a post that would outlast the weekly maintenance (CONFIRM_AUCTION_POSTING_TEXT),
@@ -34,8 +34,10 @@ local ranks = {}
 -- Copies of an item (multi) go up an auction at a time, so it also has asked, carried (copies in the bags when
 -- clicked) and how many are up by each sign of it: created events, the multisell count, copies gone from the bags.
 local posting
--- A post below the vendor price waiting for its second click: { group, price, one, untilTime }.
+-- A post below the vendor price waiting for its second click: { group, price, quantity, untilTime }.
 local armed
+-- How many to post of a row (by group), chosen with a right-click on its Post button, until the auction house closes.
+local amounts = {}
 local posted = {}
 local warningMuted = false
 local rebuildPending = false
@@ -62,18 +64,29 @@ local function VendorPrice(itemID)
 	return price and price > 0 and price or nil
 end
 
--- Every one in your bags: a trade good as one post, copies of an item as an auction each (Blizzard's sell frame
--- offers the same up to GetAvailablePostCount). `one` posts a single item instead.
-local function Quantity(row, one)
+-- How many of the row one post can take: a trade good as one listing, copies of an item as an auction each
+-- (Blizzard's sell frame offers the same, up to GetAvailablePostCount).
+local function Available(row)
 	local count = C_AuctionHouse.GetAvailablePostCount(row.location)
-	if row.commodity then
-		return count and count > 0 and count or row.count
-	end
-	if one or not count or count < 1 then
-		return 1
+	if not count or count < 1 then
+		return row.commodity and row.count or 1
 	end
 	-- The row counts copies with the same link, so it never posts one with another suffix at this price.
-	return math.min(count, row.count)
+	return row.commodity and count or math.min(count, row.count)
+end
+
+-- How many a click posts: all of them with `all` (a Ctrl-click), else the amount chosen with a right-click, else
+-- every trade good you carry or one copy of anything else.
+local function Quantity(row, all)
+	local available = Available(row)
+	if all then
+		return available
+	end
+	local chosen = amounts[row.group]
+	if chosen then
+		return math.min(chosen, available)
+	end
+	return row.commodity and available or 1
 end
 
 local function Deposit(row, duration, quantity)
@@ -85,7 +98,7 @@ end
 
 -- The unit price a click posts at and where it comes from: "listed", the cheapest listed now (your own included);
 -- "above", the price above a few cheap listings; "seen", none listed now but a price kept from this house (with
--- when). `other` asks for the right-click's price: of the cheapest and the price above a few cheap listings, the one
+-- when). `other` asks for the Shift-click's price: of the cheapest and the price above a few cheap listings, the one
 -- the setting does not pick. Nil with "none" when there is no price at all; nil alone when the item's auctions were
 -- not read lately.
 local function PostPrice(row, other)
@@ -116,7 +129,7 @@ local function ShownPrice(row)
 end
 
 -- A few cheap listings under a jump in price, from the last read: what a click does about them (skips them, or
--- posts at their price with a warning), what a right-click does instead, and whether the warning applies.
+-- posts at their price with a warning), what a Shift-click does instead, and whether the warning applies.
 local function ThinLines(row)
 	local offer = ns.offers[row.key]
 	local thin = ns.Fresh(offer) and offer.lowest and offer.thin
@@ -126,10 +139,10 @@ local function ThinLines(row)
 	local few = string.format("%d listed at %s", thin.count, ns.Money(offer.lowest))
 	if ns.db.postAboveFew then
 		return "Skips the " .. few .. ": too few to set the price.",
-			"Right-click or Shift-click Post to post at " .. ns.Money(offer.lowest) .. " instead."
+			"Shift-click Post to post at " .. ns.Money(offer.lowest) .. " instead."
 	end
 	return ns.Orange("Only " .. few .. ", the rest from " .. ns.Money(thin.price) .. ": it may sell for more."),
-		"Right-click or Shift-click Post to post at " .. ns.Money(thin.price) .. " instead.",
+		"Shift-click Post to post at " .. ns.Money(thin.price) .. " instead.",
 		true
 end
 
@@ -189,6 +202,10 @@ local function State(row, tip)
 		end
 		return "...", false
 	end
+	-- An amount chosen with a right-click shows on the button, as the Buy column's count does.
+	local quantity = Quantity(row)
+	local label = amounts[row.group] and string.format("Post (%d)", quantity) or "Post"
+	local short = amounts[row.group] and string.format("(%d)", quantity) or nil
 	local price, source, seen = PostPrice(row)
 	if not price then
 		if source == "none" then
@@ -196,14 +213,14 @@ local function State(row, tip)
 				tip[1] = "None listed here, and no price seen."
 				tip[2] = "Set your own in the Sell tab: right-click it in your bags."
 			end
-			return "Post", false
+			return label, false, short
 		end
 		if tip then
 			tip[1] = "Click to check the price first."
 		end
-		return "Post", true
+		return label, true, short
 	end
-	local quantity, duration = Quantity(row), Duration()
+	local duration = Duration()
 	local deposit = Deposit(row, duration, quantity)
 	local note, other = ThinLines(row)
 	if tip then
@@ -219,11 +236,15 @@ local function State(row, tip)
 		if tip then
 			tip[#tip + 1] = ns.Red("You don't have enough gold for the deposit.")
 		end
-		return "Post", false
+		-- Left enabled for the right-click that chooses fewer; a click does nothing.
+		if tip and quantity > 1 then
+			tip[#tip + 1] = "Right-click Post to choose fewer."
+		end
+		return label, quantity > 1, short
 	end
 	if Armed(row) then
 		if tip then
-			tip[1] = PostsLine(row, armed.price, Quantity(row, armed.one))
+			tip[1] = PostsLine(row, armed.price, armed.quantity)
 			tip[2] = ns.Orange("Click again to post it below what a vendor pays.")
 		end
 		return ns.Orange(ns.Money(armed.price)), true, ns.Orange("Confirm")
@@ -231,20 +252,23 @@ local function State(row, tip)
 	if tip and other then
 		tip[#tip + 1] = other
 	end
-	if tip and not row.commodity and quantity > 1 then
-		tip[#tip + 1] = "Ctrl-click Post to post just one."
+	local available = Available(row)
+	if tip and available > 1 then
+		tip[#tip + 1] = quantity < available
+				and string.format("Right-click Post to choose how many, or Ctrl-click to post all %d.", available)
+			or "Right-click Post to choose how many."
 	end
 	local vendor = VendorPrice(row.itemID)
 	if vendor and price < vendor then
 		if tip then
 			tip[#tip + 1] = ns.Orange("A vendor pays more (" .. ns.Money(vendor) .. " each). Click twice to post.")
 		end
-		return ns.Orange("Post"), true
+		return ns.Orange(label), true, short and ns.Orange(short)
 	end
 	if tip then
 		tip[#tip + 1] = ns.Green("Click to post.")
 	end
-	return "Post", true
+	return label, true, short
 end
 
 ---------------------------------------------------------------------------------------------------------------
@@ -489,14 +513,14 @@ local function Confirm(p)
 	RefreshGroup(p.group)
 end
 
-local function Post(row, price, one)
+local function Post(row, price, quantity)
 	local location = row.location
 	if not location:IsValid() or C_Item.GetItemID(location) ~= row.itemID then
 		-- The bags changed under the list.
 		Rebuild()
 		return
 	end
-	local quantity = Quantity(row, one)
+	quantity = math.min(quantity, Available(row))
 	local p = {
 		key = row.key,
 		group = row.group,
@@ -530,8 +554,36 @@ local function Post(row, price, one)
 	end
 end
 
-local function OnPostClick(row, mouseButton)
+-- A right-click: the amount box, as the Buy column's. The amount stays on the row until the auction house closes.
+local function AskPostAmount(frame)
+	local row = frame.row
+	local available = Available(row)
+	ns.OpenAmountBox(
+		frame.Post,
+		Quantity(row),
+		"How many to post",
+		string.format("Type an amount and press Enter, then click Post. You have %d.", available),
+		function(amount)
+			-- What a click posts anyway (every trade good, one copy of anything else) is not kept.
+			local keep = row.commodity and amount < available or not row.commodity and amount > 1
+			amounts[row.group] = keep and amount or nil
+		end,
+		function()
+			RefreshGroup(row.group)
+			if frame.row == row and frame.Post:IsVisible() and frame.Post:IsMouseOver() then
+				ShowPostTip(frame)
+			end
+		end
+	)
+end
+
+local function OnPostClick(frame, mouseButton)
+	local row = frame.row
 	if not row then
+		return
+	end
+	if mouseButton == "RightButton" then
+		AskPostAmount(frame)
 		return
 	end
 	local p = posting
@@ -551,25 +603,26 @@ local function OnPostClick(row, mouseButton)
 		end
 		return
 	end
-	local price = PostPrice(row, mouseButton == "RightButton" or IsShiftKeyDown())
+	local price = PostPrice(row, IsShiftKeyDown())
 	if not price then
 		return
 	end
-	local one = IsControlKeyDown()
-	local deposit = Deposit(row, Duration(), Quantity(row, one))
+	local quantity = Quantity(row, IsControlKeyDown())
+	local deposit = Deposit(row, Duration(), quantity)
 	if deposit and deposit > GetMoney() then
 		return
 	end
 	-- The second click posts what the button shows, whichever click armed it.
 	if Armed(row) then
-		price, one = armed.price, armed.one
+		price, quantity = armed.price, armed.quantity
 		armed = nil
-		Post(row, price, one)
+		Post(row, price, quantity)
 		return
 	end
 	local vendor = VendorPrice(row.itemID)
 	if vendor and price < vendor then
-		local mine = { group = row.group, price = price, one = one, untilTime = ns.Now() + ns.CONFIRM_SECONDS }
+		local mine =
+			{ group = row.group, price = price, quantity = quantity, untilTime = ns.Now() + ns.CONFIRM_SECONDS }
 		armed = mine
 		C_Timer.After(ns.CONFIRM_SECONDS, function()
 			if armed == mine then
@@ -581,7 +634,7 @@ local function OnPostClick(row, mouseButton)
 		return
 	end
 	armed = nil
-	Post(row, price, one)
+	Post(row, price, quantity)
 end
 
 -- The row frame's children, made the first time the list shows it; the list hands frames from row to row.
@@ -605,7 +658,7 @@ local function BuildRow(frame)
 	post:SetMotionScriptsWhileDisabled(true)
 	post:RegisterForClicks("LeftButtonUp", "RightButtonUp")
 	post:SetScript("OnClick", function(_, mouseButton)
-		OnPostClick(frame.row, mouseButton)
+		OnPostClick(frame, mouseButton)
 	end)
 	post:SetScript("OnEnter", function()
 		if frame.slot then
@@ -997,6 +1050,7 @@ function handlers.AUCTION_HOUSE_CLOSED()
 	armed = nil
 	wipe(posted)
 	wipe(ranks)
+	wipe(amounts)
 	if panel then
 		panel:Hide()
 	end

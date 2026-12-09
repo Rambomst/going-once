@@ -405,6 +405,20 @@ function Session:clickPost(itemID, wait)
 	self.server:tick(wait or 0.4)
 end
 
+-- The amount box a right-click opened, which owns the tooltip.
+function Session:amountBox()
+	local box = self.G.GameTooltip:GetOwner()
+	assert(box and box.SetNumeric, "no amount box shown")
+	return box
+end
+
+function Session:pressEnter(box)
+	self.sim:input(function()
+		box:GetScript("OnEnterPressed")(box)
+	end)
+	self.server:tick(0.2)
+end
+
 -- Advances in small steps until `done` holds, for two seconds at most.
 function Session:tickUntil(done)
 	for _ = 1, 40 do
@@ -2000,12 +2014,17 @@ test("resting on Post reads the price; one click posts every trade good you carr
 end)
 
 -- A player had 10 of one bag to sell and could only post them a click each (2026-12-09).
-test("copies of an item post on one click, an auction each, and the button counts them up", function()
+test("a Ctrl-click posts every copy of an item, an auction each, and the button counts them up", function()
 	local s = selling()
 	s:hoverPost(2001)
-	ok(s:tooltip():find("Posts 2 at 2g each (4g).", 1, true), "tooltip: " .. s:tooltip())
-	ok(s:tooltip():find("Ctrl-click Post to post just one.", 1, true), "how to post one: " .. s:tooltip())
+	ok(s:tooltip():find("Posts one of your 2 for 2g.", 1, true), "a click posts one: " .. s:tooltip())
+	ok(
+		s:tooltip():find("Right-click Post to choose how many, or Ctrl-click to post all 2.", 1, true),
+		"says how to post more: " .. s:tooltip()
+	)
+	s.sim.modifiers.ctrl = true
 	s:clickPost(2001, 0)
+	s.sim.modifiers.ctrl = nil
 	local post = s.server:last("PostItem")
 	ok(post and post.hardware, "posted from the click")
 	eq(post.args[3], 2, "both")
@@ -2022,12 +2041,10 @@ test("copies of an item post on one click, an auction each, and the button count
 	noAddonErrors(s)
 end)
 
-test("a Ctrl-click posts one copy of an item", function()
+test("a click posts one copy of an item", function()
 	local s = selling()
 	s:hoverPost(2001)
-	s.sim.modifiers.ctrl = true
 	s:clickPost(2001, 1)
-	s.sim.modifiers.ctrl = nil
 	eq(s.server:last("PostItem").args[3], 1, "one")
 	ok(s:chat():find("posted .*Test Sword.* for 2g, 8 hours%."), "chat: " .. s:chat())
 	eq(plain(s:sellRow(2001).Name:GetText()), "Test Sword", "one left")
@@ -2038,7 +2055,9 @@ test("copies the auction house stops partway are posted up to there, and chat sa
 	local bags = { { itemID = 2001 }, { itemID = 2001 }, { itemID = 2001 } }
 	local s = selling({ spec = { bags = bags, multisellStop = 1 }, saved = { GoingOnceDB = { announce = false } } })
 	s:hoverPost(2001)
+	s.sim.modifiers.ctrl = true
 	s:clickPost(2001, 1.5)
+	s.sim.modifiers.ctrl = nil
 	ok(
 		s:chat():find("posted 1 of 3 .*Test Sword.* at 2g each %(2g%), 8 hours%. The auction house stopped there%."),
 		"says so with chat lines off: " .. s:chat()
@@ -2052,7 +2071,9 @@ test("copies are counted up from the bags whatever events the server sends", fun
 	local bags = { { itemID = 2001 }, { itemID = 2001 }, { itemID = 2001 } }
 	local s = selling({ spec = { bags = bags, multisell = "once" } })
 	s:hoverPost(2001)
+	s.sim.modifiers.ctrl = true
 	s:clickPost(2001, 0)
+	s.sim.modifiers.ctrl = nil
 	s:tickUntil(function()
 		return s:postLabel(2001) ~= "0/3"
 	end)
@@ -2061,12 +2082,74 @@ test("copies are counted up from the bags whatever events the server sends", fun
 	ok(s:chat():find("posted 3 .*Test Sword.* at 2g each %(6g%)"), "all three: " .. s:chat())
 	local s2 = selling({ spec = { bags = deepcopy(bags), multisell = "created", multisellStop = 2 } })
 	s2:hoverPost(2001)
+	s2.sim.modifiers.ctrl = true
 	s2:clickPost(2001, 1)
+	s2.sim.modifiers.ctrl = nil
 	eq(s2:postLabel(2001), "2/3", "waits for the third")
 	s2.server:tick(10)
 	ok(s2:chat():find("posted 2 of 3 .* The rest got no answer: check your auctions%."), "chat: " .. s2:chat())
 	noAddonErrors(s)
 	noAddonErrors(s2)
+end)
+
+-- Patrick asked for posting to work as buying does (2026-12-10): a click posts one, a right-click chooses how many.
+test("a right-click chooses how many a click posts, for items and trade goods", function()
+	local bags = { { itemID = 2001 }, { itemID = 2001 }, { itemID = 2001 }, { itemID = 2589, count = 20 } }
+	local s = selling({ spec = { bags = bags } })
+	s:hoverPost(2001)
+	s.sim:click(s:sellRow(2001).Post, "RightButton")
+	s.server:tick(0.1)
+	eq(s.server:count("PostItem"), 0, "a right-click posts nothing")
+	local box = s:amountBox()
+	eq(box:GetText(), "1", "a click's own amount to start with")
+	ok(s:tooltip():find("How many to post", 1, true), "the box says what it is for: " .. s:tooltip())
+	box:SetText("2")
+	s:pressEnter(box)
+	eq(s:postLabel(2001), "Post (2)", "the button shows it")
+	ok(s:tooltip():find("Posts 2 at 2g each (4g).", 1, true), "and so does its tooltip: " .. s:tooltip())
+	s:clickPost(2001, 1)
+	eq(s.server:last("PostItem").args[3], 2, "posted two")
+	s.server:tick(0.5)
+	eq(plain(s:sellRow(2001).Name:GetText()), "Test Sword", "one left")
+	eq(s:postLabel(2001), "Post (1)", "the amount stays, up to what is left")
+	s:hoverPost(2589)
+	ok(s:tooltip():find("Posts 20 at", 1, true), "a trade good still posts every one: " .. s:tooltip())
+	s.sim:click(s:sellRow(2589).Post, "RightButton")
+	s.server:tick(0.1)
+	box = s:amountBox()
+	eq(box:GetText(), "20", "starts at all of them")
+	box:SetText("5")
+	s:pressEnter(box)
+	eq(s:postLabel(2589), "Post (5)", "five")
+	s:clickPost(2589)
+	s:clickPost(2589, 0.4)
+	eq(s.server:last("PostCommodity").args[3], 5, "posted five, after the vendor-price click")
+	noAddonErrors(s)
+end)
+
+test("not enough gold for every copy's deposit: a right-click chooses fewer", function()
+	local bags = { { itemID = 2001 }, { itemID = 2001 }, { itemID = 2001 } }
+	-- Deposits are 100c a copy at 8 hours in the fake.
+	local s = selling({ spec = { bags = bags, money = 250 } })
+	s:hoverPost(2001)
+	s.sim:click(s:sellRow(2001).Post, "RightButton")
+	s.server:tick(0.1)
+	local box = s:amountBox()
+	box:SetText("3")
+	s:pressEnter(box)
+	s:hoverPost(2001)
+	ok(s:tooltip():find("You don't have enough gold for the deposit.", 1, true), "says so: " .. s:tooltip())
+	ok(s:tooltip():find("Right-click Post to choose fewer.", 1, true), "and what to do: " .. s:tooltip())
+	s:clickPost(2001)
+	eq(s.server:count("PostItem"), 0, "a click posts nothing")
+	s.sim:click(s:sellRow(2001).Post, "RightButton")
+	s.server:tick(0.1)
+	box = s:amountBox()
+	box:SetText("2")
+	s:pressEnter(box)
+	s:clickPost(2001, 1)
+	eq(s.server:last("PostItem").args[3], 2, "two fit")
+	noAddonErrors(s)
 end)
 
 -- A player saw rows jump around while selling (2026-12-09): each post rebuilt the list and sorted it by prices read
@@ -2078,9 +2161,7 @@ test("the Post list keeps its order while you post, and sorts again when the Sel
 	s:hoverPost(118)
 	eq(plain(s:sellRow(118).Price:GetText()), "1g", "the potions read at 5g in all")
 	s:hoverPost(2001)
-	s.sim.modifiers.ctrl = true
 	s:clickPost(2001, 1)
-	s.sim.modifiers.ctrl = nil
 	eq(s:sellNames(), "Test Sword, Minor Healing Potion x5, Linen Cloth x20", "nothing moved")
 	s.sim:click(s.G.AuctionHouseFrame.BuyTab)
 	s.server:tick(0.2)
@@ -2172,7 +2253,7 @@ test("a row of several items at one price is priced per item, for posts and the 
 	local s = selling({ spec = { items = withBagItem(), bags = { { itemID = 4005 }, { itemID = 4005 } } } })
 	eq(s:house("Horde").price[4005], 18555, "the scan's price")
 	s:hoverPost(4005)
-	ok(s:tooltip():find("Posts 2 at 1g 85s 55c each (3g 71s 10c).", 1, true), "tooltip: " .. s:tooltip())
+	ok(s:tooltip():find("Posts one of your 2 for 1g 85s 55c.", 1, true), "tooltip: " .. s:tooltip())
 	local house = s:house("Horde")
 	eq(house.price[4005], 18555, "the read's price is one item's")
 	eq(house.low[4005], 18555, "and so is the day's low")
@@ -2215,7 +2296,7 @@ test("Post skips a few cheap listings under a jump in price, and says so", funct
 	local tip = s:tooltip()
 	ok(tip:find("Posts 5 at 15s each (75s).", 1, true), "at the price above the jump: " .. tip)
 	ok(tip:find("Skips the 3 listed at 7s: too few to set the price.", 1, true), "says what it skips: " .. tip)
-	ok(tip:find("Right-click or Shift-click Post to post at 7s instead.", 1, true), "and the other click: " .. tip)
+	ok(tip:find("Shift-click Post to post at 7s instead.", 1, true), "and the other click: " .. tip)
 	local price = s:sellRow(118).Price:GetText()
 	eq(plain(price), "15s", "the row shows what a click posts at")
 	ok(not isOrange(s, price), "no warning")
@@ -2224,15 +2305,16 @@ test("Post skips a few cheap listings under a jump in price, and says so", funct
 	noAddonErrors(s)
 end)
 
-test("a right-click posts at the few cheap listings' price instead", function()
+test("a Shift-click posts at the few cheap listings' price instead", function()
 	local s = selling()
 	fewCheapPotions(s)
 	s:hoverPost(118)
 	s.sim:hover(s:sellRow(118))
 	s.server:tick(0.2)
 	ok(s:tooltip():find("Skips the 3 listed at 7s", 1, true), "the row's tooltip says it too: " .. s:tooltip())
-	s.sim:click(s:sellRow(118).Post, "RightButton")
-	s.server:tick(0.15)
+	s.sim.modifiers.shift = true
+	s:clickPost(118, 0.15)
+	s.sim.modifiers.shift = nil
 	eq(s.server:last("PostCommodity").args[4], 7 * SILVER, "posted at 7s")
 	noAddonErrors(s)
 end)
@@ -2244,7 +2326,7 @@ test("with skipping off, Post uses the cheapest and warns; Shift-click posts abo
 	local tip = s:tooltip()
 	ok(tip:find("Posts 5 at 7s each (35s).", 1, true), "at the cheapest: " .. tip)
 	ok(tip:find("Only 3 listed at 7s, the rest from 15s: it may sell for more.", 1, true), "warns: " .. tip)
-	ok(tip:find("Right-click or Shift-click Post to post at 15s instead.", 1, true), "and the other click: " .. tip)
+	ok(tip:find("Shift-click Post to post at 15s instead.", 1, true), "and the other click: " .. tip)
 	local price = s:sellRow(118).Price:GetText()
 	eq(plain(price), "7s", "the row shows 7s")
 	ok(isOrange(s, price), "in orange")
@@ -2270,7 +2352,7 @@ test("Post goes by the cheapest when the cheap ones are many, or the jump small"
 		s:tooltip():find("Posts 5 at 14s each (70s). / The cheapest listed now.", 1, true),
 		"14s to 15s: " .. s:tooltip()
 	)
-	ok(not s:tooltip():find("Right-click", 1, true), "no other price")
+	ok(not s:tooltip():find("Shift-click", 1, true), "no other price")
 	noAddonErrors(s)
 end)
 
@@ -2296,13 +2378,14 @@ test("gear skips a few cheap listings too, and the setting changes it at once", 
 	noAddonErrors(s)
 end)
 
-test("a right-click below what a vendor pays arms, and the next click posts at that price", function()
+test("a Shift-click below what a vendor pays arms, and the next click posts at that price", function()
 	local s = selling()
 	s.server.commodities[2589].tiers = { { unitPrice = 50, quantity = 3 }, { unitPrice = 2 * SILVER, quantity = 40 } }
 	s:hoverPost(2589)
 	ok(s:tooltip():find("Posts 20 at 2s each (40s).", 1, true), "above the jump and the vendor: " .. s:tooltip())
-	s.sim:click(s:sellRow(2589).Post, "RightButton")
-	s.server:tick(0.2)
+	s.sim.modifiers.shift = true
+	s:clickPost(2589, 0.2)
+	s.sim.modifiers.shift = nil
 	eq(s.server:count("PostCommodity"), 0, "only armed")
 	eq(s:postLabel(2589), "50c", "the button shows the price it posts at")
 	ok(s:tooltip():find("Posts 20 at 50c each (10s).", 1, true), "and so does its tooltip: " .. s:tooltip())
