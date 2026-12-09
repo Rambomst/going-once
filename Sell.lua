@@ -1,8 +1,9 @@
 -- Going Once: a Post list beside the auction house's Sell tab. It shows what in your bags the auction house takes,
 -- most valuable first, with a Post button each: rest the mouse on a row and Going Once reads what it sells for, then
--- one click posts it at the cheapest price listed (a trade good: every one you carry; anything else: one), for as
--- long as the Sell tab's duration says. A few cheap listings under a jump in price (offer.thin) are skipped, or
--- only warned about with db.postAboveFew off; a right-click or Shift-click posts at the other of the two prices.
+-- one click posts every one you carry at the cheapest price listed (a Ctrl-click, one copy of an item that is not a
+-- trade good), for as long as the Sell tab's duration says. A few cheap listings under a jump in price (offer.thin)
+-- are skipped, or only warned about with db.postAboveFew off; a right-click or Shift-click posts at the other of the
+-- two prices.
 --
 -- Posts go to C_AuctionHouse from the click (PostItem and PostCommodity need one), never through Blizzard's sell
 -- frame. The server asks to confirm a post that would outlast the weekly maintenance (CONFIRM_AUCTION_POSTING_TEXT),
@@ -26,9 +27,14 @@ local panel, scrollBox, hint, empty
 -- Commodity), so resting the mouse on it reads the item as a Buy row does.
 local rows = {}
 local frames = {}
+-- Each row's value when it first showed since the Sell tab opened, which is what the list sorts by: a post, a read's
+-- price and the bags changing would otherwise move rows under the mouse.
+local ranks = {}
 -- The post in flight: { key, row, commodity, location, duration, quantity, price, state = "posting" | "confirm" }.
+-- Copies of an item (multi) go up an auction at a time, so it also has asked, carried (copies in the bags when
+-- clicked) and how many are up by each sign of it: created events, the multisell count, copies gone from the bags.
 local posting
--- A post below the vendor price waiting for its second click: { group, price, untilTime }.
+-- A post below the vendor price waiting for its second click: { group, price, one, untilTime }.
 local armed
 local posted = {}
 local warningMuted = false
@@ -46,18 +52,28 @@ local function SetPosting(p)
 	ns.posting = p
 end
 
+-- How many auctions of a multi post are up, by whichever sign of them got furthest.
+local function Up(p)
+	return math.max(p.created, p.progress, p.gone)
+end
+
 local function VendorPrice(itemID)
 	local price = select(11, C_Item.GetItemInfo(itemID))
 	return price and price > 0 and price or nil
 end
 
--- A trade good posts every one in your bags; anything else one at a time.
-local function Quantity(row)
+-- Every one in your bags: a trade good as one post, copies of an item as an auction each (Blizzard's sell frame
+-- offers the same up to GetAvailablePostCount). `one` posts a single item instead.
+local function Quantity(row, one)
+	local count = C_AuctionHouse.GetAvailablePostCount(row.location)
 	if row.commodity then
-		local count = C_AuctionHouse.GetAvailablePostCount(row.location)
 		return count and count > 0 and count or row.count
 	end
-	return 1
+	if one or not count or count < 1 then
+		return 1
+	end
+	-- The row counts copies with the same link, so it never posts one with another suffix at this price.
+	return math.min(count, row.count)
 end
 
 local function Deposit(row, duration, quantity)
@@ -142,6 +158,13 @@ local function State(row, tip)
 			end
 			return ns.Orange("Confirm"), true
 		end
+		if p.multi then
+			local up = Up(p)
+			if tip then
+				tip[1] = string.format("Posting %d of %d...", up, p.asked)
+			end
+			return string.format("%d/%d", up, p.asked), false
+		end
 		if tip then
 			tip[1] = "Posting..."
 		end
@@ -200,13 +223,16 @@ local function State(row, tip)
 	end
 	if Armed(row) then
 		if tip then
-			tip[1] = PostsLine(row, armed.price, quantity)
+			tip[1] = PostsLine(row, armed.price, Quantity(row, armed.one))
 			tip[2] = ns.Orange("Click again to post it below what a vendor pays.")
 		end
 		return ns.Orange(ns.Money(armed.price)), true, ns.Orange("Confirm")
 	end
 	if tip and other then
 		tip[#tip + 1] = other
+	end
+	if tip and not row.commodity and quantity > 1 then
+		tip[#tip + 1] = "Ctrl-click Post to post just one."
 	end
 	local vendor = VendorPrice(row.itemID)
 	if vendor and price < vendor then
@@ -323,7 +349,15 @@ local function RefreshGroup(group)
 	end
 end
 
-local Rebuild
+local Rebuild, Carried
+
+-- Copies that left the bags since the click went up: the one sign that does not hang on which events the server
+-- sends for each auction.
+local function CountGone(p)
+	if p.carried then
+		p.gone = math.max(p.gone, p.carried - Carried(p.link))
+	end
+end
 
 local function MuteWarning()
 	if not warningMuted then
@@ -370,24 +404,40 @@ local function Posted(p)
 		RefreshGroup(p.group)
 	end)
 	Done(p)
-	if ns.db.announce then
+	-- A multi post that stopped partway always says so: the rest is still in the bags.
+	if ns.db.announce or p.stopped then
 		local item = ns.ItemText(p.row.itemKey, p.row.link)
 		local duration = DURATIONS[p.duration]:lower()
-		if p.quantity > 1 then
-			ns.Print(
-				string.format(
-					"posted %d %s at %s each (%s), %s.",
-					p.quantity,
-					item,
-					ns.Money(p.price),
-					ns.Money(p.price * p.quantity),
-					duration
-				)
+		local text
+		if p.quantity > 1 or p.stopped then
+			text = string.format(
+				"posted %s %s at %s each (%s), %s.",
+				p.stopped and string.format("%d of %d", p.quantity, p.asked) or tostring(p.quantity),
+				item,
+				ns.Money(p.price),
+				ns.Money(p.price * p.quantity),
+				duration
 			)
 		else
-			ns.Print(string.format("posted %s for %s, %s.", item, ns.Money(p.price), duration))
+			text = string.format("posted %s for %s, %s.", item, ns.Money(p.price), duration)
 		end
+		ns.Print(p.stopped and (text .. " " .. p.stopped) or text)
 	end
+end
+
+-- The auction house stopped a multi post: what went up is posted, the rest stays in the bags.
+local function Stopped(p, why, failure)
+	local up = Up(p)
+	if up == 0 then
+		Fail(p, failure)
+		return
+	end
+	ns.Log("post stopped", p.key, up, "of", p.asked)
+	if up < p.asked then
+		p.quantity = up
+		p.stopped = why
+	end
+	Posted(p)
 end
 
 -- Gives up on the post if no answer has come `seconds` from now; a later call moves the deadline.
@@ -398,13 +448,27 @@ local function Await(p, seconds)
 		if posting ~= p or p.deadline ~= deadline then
 			return
 		end
+		local failure = "no answer from the auction house. Check your auctions before you post it again."
 		if p.state == "confirm" then
 			ns.Log("post not confirmed", p.key)
 			Done(p)
+		elseif p.multi then
+			CountGone(p)
+			Stopped(p, "The rest got no answer: check your auctions.", failure)
 		else
-			Fail(p, "no answer from the auction house. Check your auctions before you post it again.")
+			Fail(p, failure)
 		end
 	end)
+end
+
+-- Another sign that auctions of a multi post went up: it waits for the next one, or is done.
+local function Progress(p)
+	if Up(p) >= p.asked then
+		Posted(p)
+		return
+	end
+	Await(p, POST_SECONDS)
+	RefreshGroup(p.group)
 end
 
 local function AskConfirm(p)
@@ -425,13 +489,14 @@ local function Confirm(p)
 	RefreshGroup(p.group)
 end
 
-local function Post(row, price)
+local function Post(row, price, one)
 	local location = row.location
 	if not location:IsValid() or C_Item.GetItemID(location) ~= row.itemID then
 		-- The bags changed under the list.
 		Rebuild()
 		return
 	end
+	local quantity = Quantity(row, one)
 	local p = {
 		key = row.key,
 		group = row.group,
@@ -439,10 +504,15 @@ local function Post(row, price)
 		commodity = row.commodity,
 		location = location,
 		duration = Duration(),
-		quantity = Quantity(row),
+		quantity = quantity,
 		price = price,
 		state = "posting",
 	}
+	if not row.commodity and quantity > 1 then
+		p.multi, p.asked, p.link = true, quantity, row.link
+		p.carried = row.link and Carried(row.link)
+		p.created, p.progress, p.gone = 0, 0, 0
+	end
 	SetPosting(p)
 	MuteWarning()
 	ns.Log("post", p.key, "x" .. p.quantity, "at", price, "duration", p.duration)
@@ -485,20 +555,21 @@ local function OnPostClick(row, mouseButton)
 	if not price then
 		return
 	end
-	local deposit = Deposit(row, Duration(), Quantity(row))
+	local one = IsControlKeyDown()
+	local deposit = Deposit(row, Duration(), Quantity(row, one))
 	if deposit and deposit > GetMoney() then
 		return
 	end
 	-- The second click posts what the button shows, whichever click armed it.
 	if Armed(row) then
-		price = armed.price
+		price, one = armed.price, armed.one
 		armed = nil
-		Post(row, price)
+		Post(row, price, one)
 		return
 	end
 	local vendor = VendorPrice(row.itemID)
 	if vendor and price < vendor then
-		local mine = { group = row.group, price = price, untilTime = ns.Now() + ns.CONFIRM_SECONDS }
+		local mine = { group = row.group, price = price, one = one, untilTime = ns.Now() + ns.CONFIRM_SECONDS }
 		armed = mine
 		C_Timer.After(ns.CONFIRM_SECONDS, function()
 			if armed == mine then
@@ -510,7 +581,7 @@ local function OnPostClick(row, mouseButton)
 		return
 	end
 	armed = nil
-	Post(row, price)
+	Post(row, price, one)
 end
 
 -- The row frame's children, made the first time the list shows it; the list hands frames from row to row.
@@ -663,6 +734,20 @@ local function Gather()
 	return list, waiting
 end
 
+-- How many copies of an item, by its link, are in the bags now.
+function Carried(link)
+	local n = 0
+	for bag = Enum.BagIndex.Backpack, Enum.BagIndex.ReagentBag do
+		for slotIndex = 1, C_Container.GetContainerNumSlots(bag) do
+			local info = C_Container.GetContainerItemInfo(bag, slotIndex)
+			if info and info.hyperlink == link then
+				n = n + (info.stackCount or 1)
+			end
+		end
+	end
+	return n
+end
+
 local function ScheduleRebuild(delay)
 	if rebuildPending then
 		return
@@ -685,14 +770,23 @@ function Rebuild()
 	end
 	local list, waiting = Gather()
 	for _, row in ipairs(list) do
-		row.value = (ShownPrice(row) or 0) * row.count
+		local value = ranks[row.group]
+		if not value then
+			value = (ShownPrice(row) or 0) * row.count
+			ranks[row.group] = value
+		end
+		row.value = value
 	end
 	-- Sorted here only: a row does not move under the mouse when its price comes in.
 	table.sort(list, function(a, b)
 		if a.value ~= b.value then
 			return a.value > b.value
 		end
-		return a.plainName < b.plainName
+		if a.plainName ~= b.plainName then
+			return a.plainName < b.plainName
+		end
+		-- Copies of one name that differ (an enchant, a maker) would otherwise swap places from sort to sort.
+		return a.group < b.group
 	end)
 	rows = list
 	scrollBox:SetDataProvider(CreateDataProvider(rows), ScrollBoxConstants.RetainScrollPosition)
@@ -729,6 +823,7 @@ function ns.UpdateSellShown()
 	if show and not panel:IsShown() then
 		panel:Show()
 		UpdateHint()
+		wipe(ranks)
 		Rebuild()
 	elseif not show and panel:IsShown() then
 		panel:Hide()
@@ -808,8 +903,14 @@ end
 -- An auction house error while a post is out answers the post: reads wait for it, and nothing else is in flight.
 function ns.OnAuctionError(code)
 	local p = posting
-	if p and p.state == "posting" then
-		Fail(p, "the auction house refused that auction (" .. ns.ErrorText(code) .. "). Nothing was posted.")
+	if not p or p.state ~= "posting" then
+		return
+	end
+	local failure = "the auction house refused that auction (" .. ns.ErrorText(code) .. "). Nothing was posted."
+	if p.multi then
+		Stopped(p, "The auction house refused the rest (" .. ns.ErrorText(code) .. ").", failure)
+	else
+		Fail(p, failure)
 	end
 end
 
@@ -818,7 +919,34 @@ local handlers = {}
 function handlers.AUCTION_HOUSE_AUCTION_CREATED()
 	local p = posting
 	if p and p.state == "posting" then
-		Posted(p)
+		if p.multi then
+			p.created = p.created + 1
+			Progress(p)
+		else
+			Posted(p)
+		end
+	end
+end
+
+-- Blizzard's own sell frame shows these for any post of several copies of an item.
+function handlers.AUCTION_MULTISELL_START(total)
+	ns.Log("event multisell start", total)
+end
+
+function handlers.AUCTION_MULTISELL_UPDATE(created, total)
+	ns.Log("event multisell", created, total)
+	local p = posting
+	if p and p.multi and p.state == "posting" then
+		p.progress = created
+		Progress(p)
+	end
+end
+
+function handlers.AUCTION_MULTISELL_FAILURE()
+	ns.Log("event multisell failed")
+	local p = posting
+	if p and p.multi and p.state == "posting" then
+		Stopped(p, "The auction house stopped there.", "the auction house took none of them. Nothing was posted.")
 	end
 end
 
@@ -831,12 +959,23 @@ end
 
 function handlers.AUCTION_HOUSE_POST_ERROR()
 	local p = posting
-	if p then
-		Fail(p, "the auction house takes no auctions right now. Nothing was posted.")
+	if not p then
+		return
+	end
+	local failure = "the auction house takes no auctions right now. Nothing was posted."
+	if p.multi then
+		Stopped(p, "The auction house takes no more auctions right now.", failure)
+	else
+		Fail(p, failure)
 	end
 end
 
 function handlers.BAG_UPDATE_DELAYED()
+	local p = posting
+	if p and p.multi and p.state == "posting" then
+		CountGone(p)
+		Progress(p)
+	end
 	if panel and panel:IsShown() then
 		ScheduleRebuild()
 	end
@@ -857,6 +996,7 @@ function handlers.AUCTION_HOUSE_CLOSED()
 	end
 	armed = nil
 	wipe(posted)
+	wipe(ranks)
 	if panel then
 		panel:Hide()
 	end

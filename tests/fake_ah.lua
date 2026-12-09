@@ -62,6 +62,8 @@ function Fake.install(sim, spec)
 	self.postWarning = spec.postWarning
 	self.postError = spec.postError
 	self.postRefuse = spec.postRefuse
+	self.multisell = spec.multisell
+	self.multisellStop = spec.multisellStop
 	self.nextAuctionID = 90000
 	self.items, self.commodities, self.info = {}, {}, {}
 	for _, item in ipairs(spec.items or {}) do
@@ -553,12 +555,13 @@ function Fake.install(sim, spec)
 			battlePetSpeciesID = 0,
 		}
 	end)
+	-- Every copy: one item ID is one item in the fake, and Blizzard's sell frame offers the same count for items.
 	api("GetAvailablePostCount", function(location)
 		local b = slotOf(location)
 		if not b then
 			return 0
 		end
-		return self.info[b.itemID].isCommodity and carried(b.itemID) or 1
+		return carried(b.itemID)
 	end)
 	api("CalculateCommodityDeposit", function(itemID, duration, quantity)
 		return 10 * duration * quantity
@@ -567,50 +570,87 @@ function Fake.install(sim, spec)
 		return 50 * duration * quantity
 	end)
 
-	-- A post the server takes: out of the bags, onto the auction house as your own.
-	local function accept(itemID, quantity, unitPrice, deposit)
-		self:after(function()
-			local left = quantity
-			for _, bag in pairs(self.bags) do
-				for slot = 16, 1, -1 do
-					local b = bag[slot]
-					if b and b.itemID == itemID and left > 0 then
-						local take = math.min(left, b.count)
-						b.count = b.count - take
-						left = left - take
-						if b.count == 0 then
-							bag[slot] = nil
-						end
+	-- An auction the server creates: out of the bags, onto the auction house as your own. `quiet` sends no
+	-- AUCTION_HOUSE_AUCTION_CREATED.
+	local function create(itemID, quantity, unitPrice, deposit, quiet)
+		local left = quantity
+		for _, bag in pairs(self.bags) do
+			for slot = 16, 1, -1 do
+				local b = bag[slot]
+				if b and b.itemID == itemID and left > 0 then
+					local take = math.min(left, b.count)
+					b.count = b.count - take
+					left = left - take
+					if b.count == 0 then
+						bag[slot] = nil
 					end
 				end
 			end
-			self.money = self.money - deposit
-			self.nextAuctionID = self.nextAuctionID + 1
-			local info = self.info[itemID]
-			if info.isCommodity then
-				local c = self.commodities[itemID]
-				if not c then
-					c = { itemID = itemID, name = info.name, tiers = {} }
-					c.itemKey = { itemID = itemID, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 }
-					self.commodities[itemID] = c
-				end
-				c.tiers[#c.tiers + 1] = { unitPrice = unitPrice, quantity = quantity, own = quantity }
-				table.sort(c.tiers, function(a, b)
-					return a.unitPrice < b.unitPrice
-				end)
-			else
-				local key = keyOf({ itemID = itemID })
-				local item = self.items[key]
-				if not item then
-					item = { itemID = itemID, name = info.name, auctions = {} }
-					item.itemKey = { itemID = itemID, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 }
-					self.items[key] = item
-				end
-				item.auctions[#item.auctions + 1] = { id = self.nextAuctionID, buyout = unitPrice, own = true }
+		end
+		self.money = self.money - deposit
+		self.nextAuctionID = self.nextAuctionID + 1
+		local info = self.info[itemID]
+		if info.isCommodity then
+			local c = self.commodities[itemID]
+			if not c then
+				c = { itemID = itemID, name = info.name, tiers = {} }
+				c.itemKey = { itemID = itemID, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 }
+				self.commodities[itemID] = c
 			end
+			c.tiers[#c.tiers + 1] = { unitPrice = unitPrice, quantity = quantity, own = quantity }
+			table.sort(c.tiers, function(a, b)
+				return a.unitPrice < b.unitPrice
+			end)
+		else
+			local key = keyOf({ itemID = itemID })
+			local item = self.items[key]
+			if not item then
+				item = { itemID = itemID, name = info.name, auctions = {} }
+				item.itemKey = { itemID = itemID, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 }
+				self.items[key] = item
+			end
+			item.auctions[#item.auctions + 1] = { id = self.nextAuctionID, buyout = unitPrice, own = true }
+		end
+		if not quiet then
 			self:fire("AUCTION_HOUSE_AUCTION_CREATED", self.nextAuctionID)
-			self:fire("BAG_UPDATE_DELAYED")
-			self:fire("PLAYER_MONEY")
+		end
+		self:fire("BAG_UPDATE_DELAYED")
+		self:fire("PLAYER_MONEY")
+	end
+	-- Several copies of an item go up as an auction each, one after another, with Blizzard's multisell events.
+	-- spec.multisell picks what the server sends: "events" (default) the created event and the multisell count for
+	-- each, "created" only the created events, "once" one created event after the last and nothing else.
+	-- spec.multisellStop: how many go up before AUCTION_MULTISELL_FAILURE.
+	local function multisell(itemID, quantity, unitPrice, deposit)
+		local mode = self.multisell or "events"
+		local stop = self.multisellStop
+		if mode == "events" then
+			self:after(function()
+				self:fire("AUCTION_MULTISELL_START", quantity)
+			end)
+		end
+		for i = 1, quantity do
+			self:after(function()
+				if stop and i > stop then
+					if i == stop + 1 and mode == "events" then
+						self:fire("AUCTION_MULTISELL_FAILURE")
+					end
+					return
+				end
+				create(itemID, 1, unitPrice, deposit / quantity, mode == "once" and i < quantity)
+				if mode == "events" then
+					self:fire("AUCTION_MULTISELL_UPDATE", i, quantity)
+				end
+			end, self.latency * (i + 1))
+		end
+	end
+	local function accept(itemID, quantity, unitPrice, deposit)
+		if quantity > 1 and not self.info[itemID].isCommodity then
+			multisell(itemID, quantity, unitPrice, deposit)
+			return
+		end
+		self:after(function()
+			create(itemID, quantity, unitPrice, deposit)
 		end)
 	end
 	local function post(confirming, location, duration, quantity, unitPrice)

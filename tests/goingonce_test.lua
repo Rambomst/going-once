@@ -405,6 +405,16 @@ function Session:clickPost(itemID, wait)
 	self.server:tick(wait or 0.4)
 end
 
+-- Advances in small steps until `done` holds, for two seconds at most.
+function Session:tickUntil(done)
+	for _ = 1, 40 do
+		if done() then
+			return
+		end
+		self.server:tick(0.05)
+	end
+end
+
 -- Errors the addon caused (in its code or in execution it tainted).
 function Session:addonErrors()
 	local out = {}
@@ -1989,16 +1999,93 @@ test("resting on Post reads the price; one click posts every trade good you carr
 	noAddonErrors(s)
 end)
 
-test("gear posts one at a time at the cheapest buyout", function()
+-- A player had 10 of one bag to sell and could only post them a click each (2026-12-09).
+test("copies of an item post on one click, an auction each, and the button counts them up", function()
 	local s = selling()
 	s:hoverPost(2001)
-	ok(s:tooltip():find("Posts one of your 2 for 2g.", 1, true), "tooltip: " .. s:tooltip())
-	s:clickPost(2001, 1)
+	ok(s:tooltip():find("Posts 2 at 2g each (4g).", 1, true), "tooltip: " .. s:tooltip())
+	ok(s:tooltip():find("Ctrl-click Post to post just one.", 1, true), "how to post one: " .. s:tooltip())
+	s:clickPost(2001, 0)
 	local post = s.server:last("PostItem")
 	ok(post and post.hardware, "posted from the click")
-	eq(post.args[3], 1, "one")
+	eq(post.args[3], 2, "both")
 	eq(post.args[5], 2 * GOLD, "at the cheapest buyout")
+	eq(s:postLabel(2001), "0/2", "none up yet")
+	s:tickUntil(function()
+		return s:postLabel(2001) ~= "0/2"
+	end)
+	eq(s:postLabel(2001), "1/2", "the first is up")
+	ok(not s:sellRow(118).Post:IsEnabled(), "nothing else posts meanwhile")
+	s.server:tick(1)
+	ok(s:chat():find("posted 2 .*Test Sword.* at 2g each %(4g%), 8 hours%."), "chat: " .. s:chat())
+	eq(s:sellNames(), "Minor Healing Potion x5, Linen Cloth x20", "both left the list")
+	noAddonErrors(s)
+end)
+
+test("a Ctrl-click posts one copy of an item", function()
+	local s = selling()
+	s:hoverPost(2001)
+	s.sim.modifiers.ctrl = true
+	s:clickPost(2001, 1)
+	s.sim.modifiers.ctrl = nil
+	eq(s.server:last("PostItem").args[3], 1, "one")
+	ok(s:chat():find("posted .*Test Sword.* for 2g, 8 hours%."), "chat: " .. s:chat())
 	eq(plain(s:sellRow(2001).Name:GetText()), "Test Sword", "one left")
+	noAddonErrors(s)
+end)
+
+test("copies the auction house stops partway are posted up to there, and chat says so", function()
+	local bags = { { itemID = 2001 }, { itemID = 2001 }, { itemID = 2001 } }
+	local s = selling({ spec = { bags = bags, multisellStop = 1 }, saved = { GoingOnceDB = { announce = false } } })
+	s:hoverPost(2001)
+	s:clickPost(2001, 1.5)
+	ok(
+		s:chat():find("posted 1 of 3 .*Test Sword.* at 2g each %(2g%), 8 hours%. The auction house stopped there%."),
+		"says so with chat lines off: " .. s:chat()
+	)
+	eq(plain(s:sellRow(2001).Name:GetText()), "Test Sword x2", "the rest is still there")
+	eq(s:postLabel(2001), "Post", "and can be posted again")
+	noAddonErrors(s)
+end)
+
+test("copies are counted up from the bags whatever events the server sends", function()
+	local bags = { { itemID = 2001 }, { itemID = 2001 }, { itemID = 2001 } }
+	local s = selling({ spec = { bags = bags, multisell = "once" } })
+	s:hoverPost(2001)
+	s:clickPost(2001, 0)
+	s:tickUntil(function()
+		return s:postLabel(2001) ~= "0/3"
+	end)
+	eq(s:postLabel(2001), "1/3", "counted from the bags")
+	s.server:tick(1)
+	ok(s:chat():find("posted 3 .*Test Sword.* at 2g each %(6g%)"), "all three: " .. s:chat())
+	local s2 = selling({ spec = { bags = deepcopy(bags), multisell = "created", multisellStop = 2 } })
+	s2:hoverPost(2001)
+	s2:clickPost(2001, 1)
+	eq(s2:postLabel(2001), "2/3", "waits for the third")
+	s2.server:tick(10)
+	ok(s2:chat():find("posted 2 of 3 .* The rest got no answer: check your auctions%."), "chat: " .. s2:chat())
+	noAddonErrors(s)
+	noAddonErrors(s2)
+end)
+
+-- A player saw rows jump around while selling (2026-12-09): each post rebuilt the list and sorted it by prices read
+-- since it opened.
+test("the Post list keeps its order while you post, and sorts again when the Sell tab opens", function()
+	local s = selling()
+	eq(s:sellNames(), "Test Sword x2, Minor Healing Potion x5, Linen Cloth x20", "most valuable first")
+	s.server.commodities[118].tiers[1].unitPrice = 1 * GOLD
+	s:hoverPost(118)
+	eq(plain(s:sellRow(118).Price:GetText()), "1g", "the potions read at 5g in all")
+	s:hoverPost(2001)
+	s.sim.modifiers.ctrl = true
+	s:clickPost(2001, 1)
+	s.sim.modifiers.ctrl = nil
+	eq(s:sellNames(), "Test Sword, Minor Healing Potion x5, Linen Cloth x20", "nothing moved")
+	s.sim:click(s.G.AuctionHouseFrame.BuyTab)
+	s.server:tick(0.2)
+	s:openSell()
+	eq(s:sellNames(), "Minor Healing Potion x5, Test Sword, Linen Cloth x20", "sorted by the new prices")
 	noAddonErrors(s)
 end)
 
@@ -2085,7 +2172,7 @@ test("a row of several items at one price is priced per item, for posts and the 
 	local s = selling({ spec = { items = withBagItem(), bags = { { itemID = 4005 }, { itemID = 4005 } } } })
 	eq(s:house("Horde").price[4005], 18555, "the scan's price")
 	s:hoverPost(4005)
-	ok(s:tooltip():find("Posts one of your 2 for 1g 85s 55c.", 1, true), "tooltip: " .. s:tooltip())
+	ok(s:tooltip():find("Posts 2 at 1g 85s 55c each (3g 71s 10c).", 1, true), "tooltip: " .. s:tooltip())
 	local house = s:house("Horde")
 	eq(house.price[4005], 18555, "the read's price is one item's")
 	eq(house.low[4005], 18555, "and so is the day's low")

@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.5.0
+
+- **Post sells every copy at once.** With 10 of one bag, one click on Post lists all 10, an auction each, at the
+  cheapest price, and the button counts them up: `3/10`. Ctrl-click Post to list just one. If the auction house
+  stops partway, chat says how many went up, even with chat lines off.
+- **The Post list no longer jumps around while you sell.** It used to sort again after every post, by the prices
+  you had read since, so rows moved under the mouse. Now it keeps the order it opened with until you next open the
+  Sell tab.
+
 ## v1.4.1
 
 - **Click the scan's line to pause it**, and click again to let it go on from where it stopped. While it scans, the

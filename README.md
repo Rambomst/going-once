@@ -45,8 +45,11 @@ one apart, shows them on item tooltips, and puts a **Post** list beside the Sell
 ### Selling
 
 - **The Post list** beside the Sell tab shows everything in your bags the auction house takes, most valuable first.
-  Rest the mouse on an item, then click Post: a trade good posts every one you carry at the cheapest price listed,
-  anything else one at a time.
+  Rest the mouse on an item, then click Post: it posts every one you carry at the cheapest price listed. A trade
+  good goes up as one listing; several copies of anything else go up as an auction each, and the button counts
+  them. Ctrl-click Post to post just one copy.
+- **Rows stay where they are while you sell.** The list sorts by value when the Sell tab opens and keeps that order
+  as you post and as prices come in; it sorts again the next time you open the tab.
 - **Its tooltips list the cheapest listings** the read found, with how many of each and which are yours: under the
   item's own tooltip, and the Post button's.
 - **A few cheap listings don't set the price.** When a few (a quarter of all listed at most) sit under a jump in
@@ -176,6 +179,10 @@ The auction house rules it is built on:
 - `PostItem` and `PostCommodity` need a click. Before the weekly maintenance the server asks to confirm a post, and
   Blizzard's dialog for that only confirms Blizzard's own sell frame's post, so while one of Going Once's posts is
   out Blizzard's frame does not hear `AUCTION_HOUSE_POST_WARNING` and the Post button asks for a second click.
+- Several copies of an item go to one `PostItem` with their count, up to `GetAvailablePostCount`, as Blizzard's sell
+  frame does; the server then creates an auction for each, one after another (`AUCTION_MULTISELL_UPDATE`). The post
+  counts as done once all are up, by the multisell count, `AUCTION_HOUSE_AUCTION_CREATED` or the copies gone from
+  the bags, whichever gets there first, so it does not hang on which events Forever's server sends.
 
 ### Prices for other addons
 
