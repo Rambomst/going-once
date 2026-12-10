@@ -342,16 +342,38 @@ local function UpdateRow(frame)
 		ns.SetLabel(frame.Post, text, fallback)
 	end
 	frame.Post:SetEnabled(enabled)
-	if GameTooltip:IsOwned(frame.Post) then
+	-- What the mouse is on picks the tooltip, not who owns it: a player saw the row's tooltip keep the old price
+	-- after a read (2026-12-10), which redrew it only while the row still owned it. The amount box keeps its own.
+	if ns.AmountBoxShown() then
+		return
+	end
+	if frame.Post:IsMouseMotionFocus() then
 		ShowPostTip(frame)
-	elseif GameTooltip:IsOwned(frame) then
+	elseif frame:IsMouseMotionFocus() then
 		ShowRowTip(frame)
 	end
+end
+
+-- Who had the tooltip as a read came back for the row under the mouse, for the log.
+local function TipHolder(frame)
+	if not GameTooltip:IsShown() then
+		return "hidden"
+	end
+	local owner = GameTooltip:GetOwner()
+	if owner == frame then
+		return "row"
+	elseif owner == frame.Post then
+		return "post"
+	end
+	return owner and (owner:GetDebugName() or "other") or "nobody"
 end
 
 function ns.RefreshSellKey(key)
 	for frame in pairs(frames) do
 		if frame.row and frame.row.key == key and frame:IsVisible() then
+			if frame:IsMouseMotionFocus() or frame.Post:IsMouseMotionFocus() then
+				ns.Log("sell tip", key, TipHolder(frame))
+			end
 			UpdateRow(frame)
 		end
 	end

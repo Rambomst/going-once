@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.5.1
+
+- **A Post list row's tooltip shows the price its read finds.** It could keep the old price while the row showed the
+  new one.
+
 ## v1.5.0
 
 - **Post several at once, as you buy them.** Right-click Post to choose how many, and the button shows it:

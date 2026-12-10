@@ -2288,6 +2288,29 @@ test("the Post list's tooltips show the price a hover read finds, even one held 
 	noAddonErrors(s)
 end)
 
+-- Patrick saw a row's tooltip keep the old price after the read (2026-12-10), though the redraw works here: it went
+-- by who owned the tooltip, so anything that took it meanwhile left the old price up.
+test("a read redraws the tooltip of the row under the mouse, whoever holds the tooltip by then", function()
+	local s = selling()
+	s.server.commodities[118].tiers = { { unitPrice = 12 * SILVER, quantity = 7 } }
+	s.server.throttleReady = false
+	s.sim:hover(s:sellRow(118))
+	s.server:tick(0.5)
+	s.sim.run(function()
+		s.G.GameTooltip:SetOwner(s.G.UIParent, "ANCHOR_NONE")
+		s.G.GameTooltip:AddLine("Not the row's")
+		s.G.GameTooltip:Show()
+	end)
+	s.server.throttleReady = true
+	s.server:fire("AUCTION_HOUSE_THROTTLED_SYSTEM_READY")
+	s.server:tick(0.6)
+	eq(s.G.GameTooltip:GetOwner(), s:sellRow(118), "the row's again")
+	ok(s:tooltipLines():find("Horde AH 1m, 7 listed = 12s", 1, true), "at the new price: " .. s:tooltipLines())
+	local log = table.concat(s.sim:savedState().GoingOnceDB.log, "\n")
+	ok(log:find("sell tip 118:0:0:0 UIParent", 1, true), "logged who held it:\n" .. log)
+	noAddonErrors(s)
+end)
+
 test("the Post list's tooltips list the cheapest listings the read found", function()
 	local s = selling({ spec = { items = withBagItem(), bags = { { itemID = 4005 }, { itemID = 118, count = 3 } } } })
 	s:hoverPost(4005)

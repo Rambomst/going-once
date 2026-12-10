@@ -1008,6 +1008,10 @@ local function OpenAmountBox(button, initial, title, text, set, closed)
 end
 ns.OpenAmountBox = OpenAmountBox
 
+function ns.AmountBoxShown()
+	return amountBox ~= nil and amountBox:IsShown()
+end
+
 local function AskAmount(slot)
 	local itemID = slot.rowData.itemKey.itemID
 	-- Gear's amount lasts until those are bought; a trade good's is kept.
