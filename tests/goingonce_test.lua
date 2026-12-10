@@ -2263,6 +2263,31 @@ test("a row of several items at one price is priced per item, for posts and the 
 	noAddonErrors(s)
 end)
 
+-- Patrick asked for the tooltips to follow the price a hover read finds (2026-12-10).
+test("the Post list's tooltips show the price a hover read finds, even one held by the request limit", function()
+	local s = selling()
+	s.server.commodities[118].tiers = { { unitPrice = 12 * SILVER, quantity = 7 } }
+	s.server.throttleReady = false
+	s.sim:hover(s:sellRow(118))
+	s.server:tick(0.5)
+	ok(s:tooltipLines():find("Horde AH 1m, 5 listed = 10s", 1, true), "the scan's price first: " .. s:tooltipLines())
+	s.server.throttleReady = true
+	s.server:fire("AUCTION_HOUSE_THROTTLED_SYSTEM_READY")
+	s.server:tick(0.6)
+	eq(plain(s:sellRow(118).Price:GetText()), "12s", "the row")
+	ok(s:tooltipLines():find("Horde AH 1m, 7 listed = 12s / ", 1, true), "the item's tooltip: " .. s:tooltipLines())
+	ok(s:tooltipLines():find("Listed now = 7 / 12s = 7", 1, true), "with the listings: " .. s:tooltipLines())
+	s.sim:leave()
+	s.server:tick(31)
+	s.server.items["2001:0:0:0"].auctions = { { id = 113, buyout = 27000 } }
+	s.sim:hover(s:sellRow(2001).Post)
+	s.server:tick(0.02)
+	ok(s:tooltip():find("Click to check the price first.", 1, true), "before the read: " .. s:tooltip())
+	s.server:tick(0.6)
+	ok(s:tooltip():find("Posts one of your 2 for 2g 70s.", 1, true), "the Post button's tooltip: " .. s:tooltip())
+	noAddonErrors(s)
+end)
+
 test("the Post list's tooltips list the cheapest listings the read found", function()
 	local s = selling({ spec = { items = withBagItem(), bags = { { itemID = 4005 }, { itemID = 118, count = 3 } } } })
 	s:hoverPost(4005)

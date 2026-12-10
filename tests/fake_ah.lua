@@ -522,6 +522,19 @@ function Fake.install(sim, spec)
 			isBound = b.bound == true,
 		}
 	end
+	-- What GameTooltip:SetBagItem shows: the item's name line, which tooltip post calls then add to.
+	impl["C_TooltipInfo.GetBagItem"] = function(bag, slot)
+		local b = self.bags[bag] and self.bags[bag][slot]
+		if not b then
+			return nil
+		end
+		local Enum = sim.G.Enum
+		return {
+			type = Enum.TooltipDataType.Item,
+			id = b.itemID,
+			lines = { { type = Enum.TooltipDataLineType.ItemName, leftText = self.info[b.itemID].name } },
+		}
+	end
 	impl["C_Item.DoesItemExist"] = function(location)
 		return slotOf(location) ~= nil
 	end
