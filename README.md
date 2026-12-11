@@ -221,9 +221,8 @@ CI runs the tests on every push and pull request.
 
 ### Releasing
 
-Update the changelog, listing copy and announcement, then push when ready. GitHub Actions tests and prepares a
-release bundle. Review it and explicitly approve publication to GitHub, CurseForge and Wago. The NAS browser queue
-handles description edits and Ko-fi posts with separate previews and approvals. [Release guide](docs/releasing.md)
+Update the changelog, then push when ready. GitHub Actions tests and prepares the addon ZIP and release notes.
+Review the artifact and explicitly approve GitHub publication. [Release guide](docs/releasing.md)
 
 ### In game
 

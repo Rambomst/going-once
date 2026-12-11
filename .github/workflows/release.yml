@@ -11,11 +11,6 @@ on:
         description: SHA256 of the reviewed manifest.json
         required: true
         type: string
-      targets:
-        description: Targets to publish (successful uploads are skipped)
-        type: choice
-        default: all
-        options: [all, github, curseforge, wago, nexusmods]
 
 permissions: {}
 
@@ -46,45 +41,21 @@ jobs:
           [[ "$PREPARATION_RUN" =~ ^[0-9]+$ ]]
           [[ "$APPROVAL" =~ ^[0-9a-f]{64}$ ]]
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PREPARATION_RUN" > "$RUNNER_TEMP/preparation.json"
-          python3 tools/releasekit/check_run.py "$RUNNER_TEMP/preparation.json" "$GITHUB_REPOSITORY" > "$RUNNER_TEMP/source-sha"
+          python3 .github/check_run.py "$RUNNER_TEMP/preparation.json" "$GITHUB_REPOSITORY" > "$RUNNER_TEMP/source-sha"
           gh run download "$PREPARATION_RUN" --repo "$GITHUB_REPOSITORY" --name release-bundle --dir "$RUNNER_TEMP/release-bundle"
-          python3 tools/releasekit/release.py verify --bundle "$RUNNER_TEMP/release-bundle" \
+          python3 .github/release.py verify --bundle "$RUNNER_TEMP/release-bundle" \
             --approval "$APPROVAL" --repository "$GITHUB_REPOSITORY" --source-sha "$(cat "$RUNNER_TEMP/source-sha")"
-      - name: Load CurseForge token from 1Password
-        if: vars.CF_TOKEN_REF != '' && (inputs.targets == 'all' || inputs.targets == 'curseforge')
-        uses: 1password/load-secrets-action@eb2efd0703da22a93c467f2d1ffbb6826c11e19c # v4
-        env:
-          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
-          CF_API_TOKEN: ${{ vars.CF_TOKEN_REF }}
-      - name: Load Wago token from 1Password
-        if: vars.WAGO_TOKEN_REF != '' && (inputs.targets == 'all' || inputs.targets == 'wago')
-        uses: 1password/load-secrets-action@eb2efd0703da22a93c467f2d1ffbb6826c11e19c # v4
-        env:
-          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
-          WAGO_API_TOKEN: ${{ vars.WAGO_TOKEN_REF }}
-      - name: Load Nexus token from 1Password
-        if: vars.NEXUS_TOKEN_REF != '' && (inputs.targets == 'all' || inputs.targets == 'nexusmods')
-        uses: 1password/load-secrets-action@eb2efd0703da22a93c467f2d1ffbb6826c11e19c # v4
-        env:
-          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
-          NEXUSMODS_API_KEY: ${{ vars.NEXUS_TOKEN_REF }}
       - name: Publish the approved bytes
         env:
           GH_TOKEN: ${{ github.token }}
-          GH_METADATA_TOKEN: ${{ secrets.GH_METADATA_TOKEN }}
-          CF_API_TOKEN: ${{ env.CF_API_TOKEN || secrets.CF_API_TOKEN }}
-          WAGO_API_TOKEN: ${{ env.WAGO_API_TOKEN || secrets.WAGO_API_TOKEN }}
-          NEXUSMODS_API_KEY: ${{ env.NEXUSMODS_API_KEY || secrets.NEXUSMODS_API_KEY }}
           APPROVAL: ${{ inputs.approval_sha256 }}
-          TARGETS: ${{ inputs.targets }}
         run: |
           set -euo pipefail
-          python3 tools/releasekit/release.py publish --bundle "$RUNNER_TEMP/release-bundle" \
-            --approval "$APPROVAL" --targets "$TARGETS" --execute | tee "$RUNNER_TEMP/publication.txt"
+          python3 .github/release.py publish --bundle "$RUNNER_TEMP/release-bundle" \
+            --approval "$APPROVAL" --execute | tee "$RUNNER_TEMP/publication.txt"
       - name: Record result
         if: always()
         run: |
           if [ -f "$RUNNER_TEMP/publication.txt" ]; then
             cat "$RUNNER_TEMP/publication.txt" >> "$GITHUB_STEP_SUMMARY"
           fi
-          echo 'Browser descriptions and Ko-fi posts have their own approval queue on the NAS.' >> "$GITHUB_STEP_SUMMARY"

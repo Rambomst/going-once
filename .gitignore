@@ -1,7 +1,3 @@
-# Output of running BigWigsMods/packager's release.sh locally.
 .release/
 __pycache__/
 *.pyc
-tools/browser-worker/data/
-tools/browser-worker/config.local.json
-tools/browser-worker/.env

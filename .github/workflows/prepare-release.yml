@@ -26,7 +26,7 @@ jobs:
           persist-credentials: false
       - name: Prepare the release bundle
         run: |
-          python3 tools/releasekit/release.py prepare --output "$RUNNER_TEMP/release-bundle"
+          python3 .github/release.py prepare --output "$RUNNER_TEMP/release-bundle"
           {
             echo '## Prepared release'
             cat "$RUNNER_TEMP/release-bundle/notes.md"
@@ -35,7 +35,7 @@ jobs:
             echo 'Approval SHA256:'
             sha256sum "$RUNNER_TEMP/release-bundle/manifest.json" | cut -d ' ' -f 1
             echo
-            echo 'Download release-bundle to review the ZIP, descriptions and announcement.'
+            echo 'Download release-bundle to review the addon ZIP and release notes.'
             echo 'Run Publish approved release with this run ID and SHA256 to publish.'
           } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

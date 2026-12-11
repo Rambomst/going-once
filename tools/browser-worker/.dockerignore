@@ -1,6 +1,0 @@
-data
-config.local.json
-.env
-__pycache__
-*.pyc
-test_*.py
