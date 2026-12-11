@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Release desk</title>
+<style>
+body{font:16px system-ui;background:#111720;color:#e9eef5;max-width:1100px;margin:40px auto;padding:0 24px}button,input,select{font:inherit;padding:9px;border:1px solid #64748b;border-radius:5px;margin:4px;background:#202c3b;color:inherit}button{cursor:pointer}article{border:1px solid #3c4a5d;border-radius:8px;padding:20px;margin:20px 0}pre{white-space:pre-wrap;overflow-wrap:anywhere;color:#c3cddc}img{width:100%;border:1px solid #64748b}a{color:#85c8ff}.status{color:#a3d5a5}#message{position:sticky;top:0;background:#111720;padding:12px}small{color:#aab8c9}
+</style>
+<h1>Release desk</h1><p>Review descriptions and announcements, check the filled browser page, then approve each save.</p>
+<button id="sync">Fetch releases</button><button id="refresh">Refresh</button>
+<a href="http://localhost:6085/vnc.html" target="_blank" rel="noreferrer">Open saved browser</a>
+<p><select id="recipe"></select><button id="open">Open editor / sign in</button><button id="inspect">Inspect fields</button></p>
+<details><summary>Editor setup</summary><p>Sign in using the saved browser, open the project editor and inspect its fields. Set the editor URL, selectors for body/title/summary, the save button, and a success marker that appears after saving.</p><textarea id="settings" rows="12" style="width:100%;font:14px monospace"></textarea><button id="configure">Save editor bindings</button></details>
+<small>Editor bindings live in config.json. A preview can save a draft on sites with autosave. It never clicks Publish.</small>
+<div id="message" role="status"></div><pre id="inspection"></pre><main id="tasks"></main>
+<script>
+const $=s=>document.querySelector(s);
+function element(tag,text){const e=document.createElement(tag);e.textContent=text;return e}
+async function api(action,args={}){const response=await fetch('/api/'+action,{method:'POST',headers:{'Content-Type':'application/json','X-Release-Worker':'1'},body:JSON.stringify(args)});const data=await response.json();if(!response.ok)throw Error(data.error);return data}
+async function act(fn){try{$('#message').textContent='Working...';const result=await fn();$('#message').textContent=JSON.stringify(result);await refresh()}catch(error){$('#message').textContent=error.message}}
+function button(label,fn){const b=element('button',label);b.onclick=()=>act(fn);return b}
+let recipes={};
+function showSettings(){const r=recipes[$('#recipe').value];$('#settings').value=JSON.stringify(Object.fromEntries(['url','before','fields','save','success'].filter(k=>k in r).map(k=>[k,r[k]])),null,2)}
+async function refresh(){const data=await (await fetch('/api/state')).json();recipes=data.recipes;const selected=$('#recipe').value;$('#recipe').replaceChildren(...Object.keys(data.recipes).map(name=>{const o=element('option',name);o.value=name;return o}));if(selected)$('#recipe').value=selected;showSettings();$('#tasks').replaceChildren();for(const t of data.tasks){const payload=JSON.parse(t.payload);const card=element('article','');card.append(element('h2',payload.title+' / '+payload.id),element('p',t.state+': '+t.detail),element('pre',payload.body));if(['pending','preview','failed'].includes(t.state))card.append(button('Prepare browser preview',()=>api('fill',{task_id:t.id})));if(t.state==='preview'){const image=document.createElement('img');image.src='/screenshots/'+t.id+'.png?'+t.updated;image.alt='Filled editor preview';card.append(image,button('Approve save / publish',()=>api('save',{task_id:t.id,approval:t.approval})))}if(t.state==='uncertain'||t.state==='failed'){for(const [label,outcome] of [['Already saved','done'],['Confirmed absent, allow retry','pending']])card.append(button(label,()=>{const evidence=prompt('URL of the page you checked');if(!evidence)throw Error('No reconciliation recorded');return api('reconcile',{task_id:t.id,outcome,evidence})}))}$('#tasks').append(card)}}
+$('#recipe').onchange=showSettings;$('#configure').onclick=()=>act(()=>api('configure',{recipe_name:$('#recipe').value,settings:JSON.parse($('#settings').value)}));
+$('#sync').onclick=()=>act(()=>api('sync'));$('#refresh').onclick=()=>act(refresh);$('#open').onclick=()=>act(()=>api('open',{recipe_name:$('#recipe').value}));$('#inspect').onclick=()=>act(async()=>{const result=await api('inspect');$('#inspection').textContent=JSON.stringify(result,null,2);return 'Fields inspected'});refresh();
+</script></html>

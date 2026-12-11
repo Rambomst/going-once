@@ -1520,18 +1520,15 @@ end
 
 -- Blizzard's table builder for the list, made on the list's first show (ItemList:Init). Rows come and go through
 -- it: AddRow and Arrange both end in ArrangeCells, a released row in RemoveRow.
-local function FollowRows(builder)
+local function FollowRows(builder, displayRow, removeRow)
 	hooksecurefunc(builder, "ArrangeCells", function(_, row)
-		local rowData = row.rowData
-		if rowData and rowData.itemKey and rowData.minPrice then
-			SlotFor(row):Populate(rowData)
+		local data = row.rowData
+		if data and data.itemKey and data.minPrice then
+			displayRow(row)
 		end
 	end)
 	hooksecurefunc(builder, "RemoveRow", function(_, row)
-		local slot = slots[row]
-		if slot then
-			slot:Clear()
-		end
+		removeRow(row)
 	end)
 end
 
@@ -1576,6 +1573,168 @@ local function MakeColumn(list)
 	header:SetWidth(COLUMN_WIDTH + HEADER_OVERLAP)
 end
 
+-- Forever has no quantity sort in SendBrowseQuery. Order the loaded rows by the same totalQuantity the
+-- Available cells display. Keep the server's order for ties and leave its results in place for paging.
+local function SetUpAvailableSort(list)
+	-- The enabled button under the mouse needs its own native hover texture. Leave the background, label and
+	-- arrow to the quantity header underneath so each is drawn once.
+	local header =
+		CreateFrame("Button", "GoingOnceAvailableHeader", list.HeaderContainer, "ColumnDisplayButtonShortTemplate")
+	header.Left:Hide()
+	header.Middle:Hide()
+	header.Right:Hide()
+	header:Hide()
+
+	local descending -- nil while a Blizzard column controls the order
+	local source, indices
+	local overlays = {}
+
+	local function SortedEntry(index)
+		local results = browse.browseResults
+		-- A refresh replaces the table, whereas a new page appends to the same table.
+		if results ~= source or #indices ~= #results then
+			source, indices = results, {}
+			for i = 1, #results do
+				indices[i] = i
+			end
+			table.sort(indices, function(a, b)
+				local left, right = results[a].totalQuantity, results[b].totalQuantity
+				if left == right then
+					return a < b
+				elseif descending then
+					return left > right
+				end
+				return left < right
+			end)
+		end
+		return results[indices[index]]
+	end
+
+	local function RemoveRow(row)
+		local overlay = overlays[row]
+		if overlay and overlay.oldAlpha ~= nil then
+			overlay:Hide()
+			slots[overlay]:Clear()
+			row:SetAlpha(overlay.oldAlpha)
+			overlay.oldAlpha = nil
+		end
+		if slots[row] then
+			slots[row]:Clear()
+		end
+	end
+
+	-- Keep Blizzard's rows and scroll box intact for ordinary browsing. The overlay uses the same row and
+	-- cell templates, anchored to the real cells so it follows scrolling and the optional Skill/Level column.
+	local function DisplayRow(row)
+		if descending == nil then
+			if row.rowData then
+				SlotFor(row):Populate(row.rowData)
+			end
+			return
+		end
+		local index = row:GetElementData()
+		local data = SortedEntry(index)
+		if not data then
+			RemoveRow(row)
+			return
+		end
+		local overlay = overlays[row]
+		if not overlay then
+			overlay = CreateFrame("Button", nil, row:GetParent(), "AuctionHouseFavoritableLineTemplate")
+			overlay:SetAllPoints(row)
+			overlay:SetFrameLevel(row:GetFrameLevel() + 3)
+			overlay:GetNormalTexture():SetAlpha(0)
+			overlay.cells = {}
+			overlay.byTemplate = {}
+			overlays[row] = overlay
+		end
+		if overlay.oldAlpha == nil then
+			overlay.oldAlpha = row:GetAlpha()
+			row:SetAlpha(0)
+		end
+		if slots[row] then
+			slots[row]:Clear()
+		end
+		overlay.rowData = data
+		for _, cell in ipairs(overlay.cells) do
+			cell:Hide()
+		end
+		wipe(overlay.cells)
+		for i, columnInfo in ipairs(list.tableBuilder:GetColumns()) do
+			local template = columnInfo.pool:GetTemplate()
+			local cell = overlay.byTemplate[template]
+			if not cell then
+				cell = CreateFrame("Frame", nil, overlay, template)
+				overlay.byTemplate[template] = cell
+			end
+			overlay.cells[i] = cell
+			cell:ClearAllPoints()
+			cell:SetAllPoints(row.cells[i])
+			cell:Init(unpack(columnInfo.args))
+			cell.rowData = data
+			cell:Populate(data, index)
+			cell:Show()
+		end
+		overlay:Show()
+		SlotFor(overlay):Populate(data)
+	end
+
+	-- Category changes rebuild and reuse the header frames (Recipes also has a Skill column).
+	local function UpdateHeader()
+		local builder = list.tableBuilder
+		local target
+		if builder then
+			for native in builder:EnumerateHeaders() do
+				if native:GetText() == AUCTION_HOUSE_BROWSE_HEADER_QUANTITY then
+					target = native
+				elseif descending ~= nil and native.sortOrder then
+					native.Arrow:Hide()
+				end
+			end
+		end
+		if target then
+			header:ClearAllPoints()
+			header:SetAllPoints(target)
+			header:SetFrameLevel(target:GetFrameLevel() + 1)
+			if descending == nil then
+				target.Arrow:Hide()
+			else
+				local state = AuctionHouseSortOrderState
+				target:SetArrowState(descending and state.PrimaryReversed or state.PrimarySorted)
+			end
+		end
+		header:SetShown(target ~= nil)
+	end
+
+	header:SetScript("OnClick", function()
+		descending = not descending
+		source = nil
+		UpdateHeader()
+		if list.ScrollBox:GetScrollPercentage() > 0 then
+			list.ScrollBox:ScrollToBegin()
+		end
+		for _, row in ipairs(list.ScrollBox:GetFrames()) do
+			DisplayRow(row)
+		end
+	end)
+	local function Stop()
+		if descending ~= nil then
+			descending, source, indices = nil, nil, nil
+			for _, row in ipairs(list.ScrollBox:GetFrames()) do
+				RemoveRow(row)
+				DisplayRow(row)
+			end
+			browse:UpdateHeaders()
+		end
+	end
+	hooksecurefunc(browse, "SetSortOrder", Stop)
+	hooksecurefunc(browse, "Reset", Stop)
+	hooksecurefunc(browse, "UpdateHeaders", UpdateHeader)
+	hooksecurefunc(list, "UpdateTableBuilderLayout", UpdateHeader)
+	UpdateHeader()
+	return DisplayRow, RemoveRow
+end
+
 local function SetUp()
 	if setUp then
 		return
@@ -1586,18 +1745,19 @@ local function SetUp()
 	browseList = browse.ItemList
 
 	MakeColumn(browseList)
+	local displayRow, removeRow = SetUpAvailableSort(browseList)
 	-- On the auction house frame, not the column: the Post list's rows rest the mouse with it while the column is hidden.
 	pointer = CreateFrame("Frame", nil, AuctionHouseFrame)
 	pointer:Hide()
 	pointer:SetScript("OnUpdate", WatchPointer)
 	if browseList.tableBuilder then
-		FollowRows(browseList.tableBuilder)
+		FollowRows(browseList.tableBuilder, displayRow, removeRow)
 	else
 		local following = false
 		hooksecurefunc(browseList, "Init", function(list)
 			if not following and list.tableBuilder then
 				following = true
-				FollowRows(list.tableBuilder)
+				FollowRows(list.tableBuilder, displayRow, removeRow)
 			end
 		end)
 	end

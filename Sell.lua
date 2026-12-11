@@ -11,9 +11,10 @@
 -- Blizzard's frame does not hear the warning and the Post button asks for the second click instead.
 local _, ns = ...
 
-local PANEL_WIDTH = 300
-local ROW_HEIGHT = 24
-local POST_WIDTH, POST_HEIGHT = 64, 18
+local MIN_PANEL_WIDTH = 300
+local PANEL_GAP = 2
+local ROW_HEIGHT = 20
+local POST_WIDTH, POST_HEIGHT = 70, 18
 -- How long a post waits for the auction house's answer, a confirmation for its click, and the flash after it.
 local POST_SECONDS = 10
 local CONFIRM_SECONDS = 8
@@ -661,15 +662,17 @@ end
 
 -- The row frame's children, made the first time the list shows it; the list hands frames from row to row.
 local function BuildRow(frame)
-	frame:SetHeight(ROW_HEIGHT)
-	local highlight = frame:CreateTexture(nil, "HIGHLIGHT")
-	highlight:SetAllPoints()
-	highlight:SetColorTexture(1, 1, 1, 0.08)
+	-- Use the auction list's row artwork. Only Post acts on a click in this list.
+	frame:SetScript("OnClick", nil)
 
 	local icon = frame:CreateTexture(nil, "ARTWORK")
-	icon:SetSize(20, 20)
-	icon:SetPoint("LEFT", 4, 0)
+	icon:SetSize(14, 14)
+	icon:SetPoint("LEFT", 6, 0)
 	frame.Icon = icon
+	local border = frame:CreateTexture(nil, "OVERLAY")
+	border:SetAtlas("auctionhouse-itemicon-small-border")
+	border:SetSize(16, 16)
+	border:SetPoint("CENTER", icon)
 
 	local post = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
 	post:SetSize(POST_WIDTH, POST_HEIGHT)
@@ -683,12 +686,14 @@ local function BuildRow(frame)
 		OnPostClick(frame, mouseButton)
 	end)
 	post:SetScript("OnEnter", function()
+		frame.HighlightTexture:Show()
 		if frame.slot then
 			ns.Rest(frame.slot, ns.REST_BUTTON)
 		end
 		ShowPostTip(frame)
 	end)
 	post:SetScript("OnLeave", function()
+		frame.HighlightTexture:Hide()
 		if frame.slot then
 			ns.Unhover(frame.slot)
 		end
@@ -701,13 +706,13 @@ local function BuildRow(frame)
 	end)
 	frame.Post = post
 
-	local price = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+	local price = frame:CreateFontString(nil, "OVERLAY", "PriceFontWhite")
 	price:SetPoint("RIGHT", post, "LEFT", -6, 0)
 	price:SetJustifyH("RIGHT")
 	frame.Price = price
 
-	local name = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-	name:SetPoint("LEFT", icon, "RIGHT", 6, 0)
+	local name = frame:CreateFontString(nil, "OVERLAY", "Number14FontWhite")
+	name:SetPoint("LEFT", icon, "RIGHT", 4, -1)
 	name:SetPoint("RIGHT", price, "LEFT", -6, 0)
 	name:SetJustifyH("LEFT")
 	name:SetWordWrap(false)
@@ -718,14 +723,19 @@ local function BuildRow(frame)
 		if not row then
 			return
 		end
+		frame.HighlightTexture:Show()
 		ns.Rest(frame.slot, ns.REST_ROW)
 		ShowRowTip(frame)
 	end)
 	frame:SetScript("OnLeave", function()
+		frame.HighlightTexture:Hide()
 		if frame.slot then
 			ns.Unhover(frame.slot)
 		end
 		GameTooltip_Hide()
+	end)
+	frame:SetScript("OnHide", function()
+		frame.HighlightTexture:Hide()
 	end)
 	frames[frame] = true
 end
@@ -757,7 +767,16 @@ local function NewRow(info, location, bag, slotIndex, commodity)
 	local itemKey = C_AuctionHouse.GetItemKeyFromItem(location)
 	local link = info.hyperlink
 	local name = link and link:match("%[(.-)%]") or C_Item.GetItemNameByID(info.itemID) or ("item " .. info.itemID)
-	local color = link and link:match("^(|c%x%x%x%x%x%x%x%x)")
+	local quality = ColorManager.GetColorDataForItemQuality(info.quality)
+	local displayName = name
+	if quality then
+		displayName = quality.color:WrapTextInColorCode(name)
+	elseif link then
+		local color = link:match("^(|c%x%x%x%x%x%x%x%x)")
+		if color then
+			displayName = color .. name .. "|r"
+		end
+	end
 	return {
 		itemID = info.itemID,
 		itemKey = itemKey,
@@ -771,7 +790,7 @@ local function NewRow(info, location, bag, slotIndex, commodity)
 		count = info.stackCount or 1,
 		link = link,
 		icon = info.iconFileID,
-		name = color and (color .. name .. "|r") or name,
+		name = displayName,
 		plainName = name,
 	}
 end
@@ -922,43 +941,126 @@ local function SellFrameChanged()
 	end)
 end
 
+-- Keep both left corners attached to the auction house while the right edge follows the mouse.
+local function SetPanelWidth(width)
+	local left, right = panel:GetLeft(), UIParent:GetRight()
+	if left and right then
+		local screenRight = right * UIParent:GetEffectiveScale() / panel:GetEffectiveScale()
+		width = math.min(width, math.floor(screenRight - left))
+	end
+	width = math.max(MIN_PANEL_WIDTH, math.floor(width + 0.5))
+	if width ~= panel:GetWidth() then
+		panel:SetWidth(width)
+	end
+end
+
+local function SetUpResizeGrip()
+	local grip = CreateFrame("Button", nil, panel)
+	panel.ResizeGrip = grip
+	grip:SetPoint("TOPRIGHT", 6, 0)
+	grip:SetPoint("BOTTOMRIGHT", 6, 0)
+	grip:SetWidth(14)
+	grip:RegisterForDrag("LeftButton")
+	local texturePath = "Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-"
+	grip:SetNormalTexture(texturePath .. "Up")
+	grip:SetHighlightTexture(texturePath .. "Highlight")
+	grip:SetPushedTexture(texturePath .. "Down")
+	for _, texture in ipairs({ grip:GetNormalTexture(), grip:GetHighlightTexture(), grip:GetPushedTexture() }) do
+		texture:ClearAllPoints()
+		texture:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", -1, 1)
+		texture:SetSize(13, 13)
+	end
+	local handle = grip:CreateTexture(nil, "OVERLAY")
+	handle:SetAtlas("lootroll-resizehandle", true)
+	handle:SetPoint("CENTER")
+	SetClampedTextureRotation(handle, 270)
+
+	local startX, startWidth
+	local function resize()
+		SetPanelWidth(startWidth + (GetCursorPosition() - startX) / panel:GetEffectiveScale())
+	end
+	local function stop(self)
+		if startX then
+			if self:IsVisible() then
+				resize()
+			end
+			self:SetScript("OnUpdate", nil)
+			startX = nil
+			ns.db.sellPanelWidth = panel:GetWidth()
+		end
+	end
+	grip:SetScript("OnDragStart", function(self)
+		startX, startWidth = GetCursorPosition(), panel:GetWidth()
+		self:SetScript("OnUpdate", resize)
+	end)
+	grip:SetScript("OnDragStop", stop)
+	grip:SetScript("OnHide", stop)
+
+	local function restoreWidth()
+		SetPanelWidth(tonumber(ns.db.sellPanelWidth) or MIN_PANEL_WIDTH)
+	end
+	panel:HookScript("OnShow", restoreWidth)
+	panel:RegisterEvent("DISPLAY_SIZE_CHANGED")
+	panel:RegisterEvent("UI_SCALE_CHANGED")
+	panel:HookScript("OnEvent", function(self)
+		if self:IsVisible() then
+			restoreWidth()
+		end
+	end)
+end
+
 function ns.SetUpSell()
 	if panel then
 		return
 	end
-	panel = CreateFrame("Frame", "GoingOnceSellList", AuctionHouseFrame)
-	panel:SetWidth(PANEL_WIDTH)
-	panel:SetPoint("TOPLEFT", AuctionHouseFrame, "TOPRIGHT", 2, -24)
-	panel:SetPoint("BOTTOMLEFT", AuctionHouseFrame, "BOTTOMRIGHT", 2, 4)
+	panel = CreateFrame("Frame", "GoingOnceSellList", AuctionHouseFrame, "DefaultPanelTemplate")
+	panel:SetWidth(MIN_PANEL_WIDTH)
+	panel:SetPoint("TOPLEFT", AuctionHouseFrame, "TOPRIGHT", PANEL_GAP, 0)
+	panel:SetPoint("BOTTOMLEFT", AuctionHouseFrame, "BOTTOMRIGHT", PANEL_GAP, 0)
+	panel:SetTitle("Sell from your bags")
 	panel:EnableMouse(true)
 	panel:Hide()
-	local inset = CreateFrame("Frame", nil, panel, "InsetFrameTemplate")
-	inset:SetAllPoints()
-
-	local title = panel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-	title:SetPoint("TOPLEFT", 10, -10)
-	title:SetText("Sell from your bags")
+	SetUpResizeGrip()
 
 	hint = panel:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-	hint:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -4)
+	hint:SetPoint("TOPLEFT", 12, -30)
 	hint:SetPoint("RIGHT", -10, 0)
 	hint:SetJustifyH("LEFT")
 
+	local inset = CreateFrame("Frame", nil, panel, "InsetFrameTemplate")
+	inset:SetPoint("LEFT", panel, "LEFT", 6, 0)
+	inset.Bg:SetAtlas("auctionhouse-background-sell-right")
+	inset.Bg:SetHorizTile(false)
+	inset.Bg:SetVertTile(false)
+
 	scrollBox = CreateFrame("Frame", nil, panel, "WowScrollBoxList")
 	panel.ScrollBox = scrollBox
-	scrollBox:SetPoint("TOPLEFT", 4, -58)
-	scrollBox:SetPoint("BOTTOMRIGHT", -20, 6)
+	scrollBox:SetPoint("LEFT", inset, "LEFT", 3, 0)
 	local bar = CreateFrame("EventFrame", nil, panel, "MinimalScrollBar")
-	bar:SetPoint("TOPLEFT", scrollBox, "TOPRIGHT", 4, 0)
-	bar:SetPoint("BOTTOMLEFT", scrollBox, "BOTTOMRIGHT", 4, 0)
+	-- Translate the built-in Sell list's right edge across to ours, including its scrollbar and footer.
+	local native = AuctionHouseFrame.ItemSellList
+	local function alignList(_, width)
+		local dx = width + PANEL_GAP
+		inset:SetPoint("TOPRIGHT", native.NineSlice, "TOPRIGHT", dx, 0)
+		inset:SetPoint("BOTTOMRIGHT", native.NineSlice, "BOTTOMRIGHT", dx, 0)
+		scrollBox:SetPoint("TOPRIGHT", native.ScrollBox, "TOPRIGHT", dx, 0)
+		scrollBox:SetPoint("BOTTOMRIGHT", native.ScrollBox, "BOTTOMRIGHT", dx, 0)
+		bar:SetPoint("TOP", native.ScrollBar, "TOP", dx, 0)
+		bar:SetPoint("BOTTOM", native.ScrollBar, "BOTTOM", dx, 0)
+	end
+	alignList(panel, panel:GetWidth())
+	panel:HookScript("OnSizeChanged", alignList)
 	local view = CreateScrollBoxListLinearView()
 	view:SetElementExtent(ROW_HEIGHT)
-	view:SetElementInitializer("Button", InitRow)
+	view:SetElementInitializer("AuctionHouseItemListLineTemplate", InitRow)
 	ScrollUtil.InitScrollBoxListWithScrollBar(scrollBox, bar, view)
+	ScrollUtil.RegisterAlternateRowBehavior(scrollBox, function(frame, alternate)
+		frame:GetNormalTexture():SetAtlas(alternate and "auctionhouse-rowstripe-1" or "auctionhouse-rowstripe-2")
+	end)
 
 	empty = panel:CreateFontString(nil, "OVERLAY", "GameFontDisable")
-	empty:SetPoint("TOP", scrollBox, "TOP", 0, -20)
-	empty:SetWidth(PANEL_WIDTH - 40)
+	empty:SetPoint("TOPLEFT", scrollBox, "TOPLEFT", 4, -20)
+	empty:SetPoint("TOPRIGHT", scrollBox, "TOPRIGHT", -4, -20)
 	empty:SetText("Nothing in your bags can be sold here.")
 	empty:Hide()
 

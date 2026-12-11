@@ -1,0 +1,32 @@
+schema = 1
+name = "Example Mod"
+repository = "OWNER/REPOSITORY"
+changelog = "CHANGELOG.md"
+listing = "docs/listing.md"
+announcement = "docs/announcement.md"
+
+[package]
+folder = "ExampleMod"
+artifact = "dist/ExampleMod.zip"
+
+[targets.github]
+url = "https://github.com/OWNER/REPOSITORY/releases"
+
+[targets.nexusmods]
+# Both IDs come from the existing mod's file management page.
+file_id = "12345"
+mod_id = "67890"
+category = "main"
+url = "https://www.nexusmods.com/GAME/mods/MOD_NUMBER"
+
+[[browser]]
+id = "nexus-description"
+recipe = "example-mod-nexus"
+content = "description"
+url = "https://www.nexusmods.com/GAME/mods/MOD_NUMBER"
+
+[[browser]]
+id = "kofi-post"
+recipe = "example-mod-kofi"
+content = "announcement"
+url = "https://ko-fi.com/ACCOUNT"

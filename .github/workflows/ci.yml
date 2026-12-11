@@ -34,3 +34,5 @@ jobs:
         run: tests/sim.sh
       - name: Run the tests
         run: tests/run.sh
+      - name: Test release tooling
+        run: python3 -m unittest discover -s tools/releasekit/tests -v

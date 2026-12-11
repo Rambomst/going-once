@@ -1,7 +1,12 @@
 # Changelog
 
-## v1.5.1
+## v1.6.0
 
+- **Sort by Available.** Click the column heading to see the most units listed first. Click again for the fewest.
+  New pages join the sorted list as they load. The heading uses the auction house's hover and sort arrow.
+- **Widen Sell from your bags.** Drag the handle on the right edge or the bottom-right grip to show more of each item
+  name. Going Once remembers the width. The rows highlight on hover, including over Post, and the scrollbar lines up
+  with the one on the Sell tab.
 - **A Post list row's tooltip shows the price its read finds.** It could keep the old price while the row showed the
   new one.
 

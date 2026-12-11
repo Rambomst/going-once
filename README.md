@@ -12,6 +12,8 @@ one apart, shows them on item tooltips, and puts a **Post** list beside the Sell
 
 ### Buying
 
+- Click **Available** to show the items with the most units listed first. Click again for the fewest.
+  The sort covers the loaded search results and includes each new page as it arrives.
 - **Gear and other single items:** resting the mouse on a row reads its auctions, and one click buys the cheapest
   at its buyout price. It asks for a second click when the cheapest now costs more than the list shows, or costs
   at least an amount you choose (50 gold to start with).
@@ -46,7 +48,8 @@ one apart, shows them on item tooltips, and puts a **Post** list beside the Sell
 
 - **The Post list** beside the Sell tab shows everything in your bags the auction house takes, most valuable first.
   Rest the mouse on an item, then click Post: a trade good posts every one you carry at the cheapest price listed,
-  anything else one copy.
+  anything else one copy. Drag the handle midway down the right edge or the bottom-right grip to show longer item names.
+  Going Once remembers the width.
 - **Post several:** right-click Post to choose how many, as for buying, and the button shows it: `Post (5)`. The
   amount stays on that item until you close the auction house. Ctrl-click Post to post every one you carry. Copies
   of an item go up as an auction each, and the button counts them: `3/10`.
@@ -76,9 +79,9 @@ accept a trade good's price you clicked for, when it matches the list.
 
 ## Install
 
-Install it from [CurseForge](https://www.curseforge.com/wow/addons/going-once), by hand or with an addon manager,
-or extract the zip from the newest [release](https://github.com/Rambomst/going-once/releases) into
+Install Going Once through CurseForge or Wago, or extract the GitHub release ZIP into
 `World of Warcraft/_forever_/Interface/AddOns`.
+[CurseForge](https://www.curseforge.com/wow/addons/going-once) · [Wago](https://addons.wago.io/addons/going-once) · [GitHub Releases](https://github.com/Rambomst/going-once/releases/latest)
 
 ## Settings
 
@@ -215,6 +218,12 @@ client data it runs against, into `~/.cache/goingonce-sim`.
   addon. `GOINGONCE_ADDON_DIR` runs the scenarios against another copy of the addon, such as an installed one.
 
 CI runs the tests on every push and pull request.
+
+### Releasing
+
+Update the changelog, listing copy and announcement, then push when ready. GitHub Actions tests and prepares a
+release bundle. Review it and explicitly approve publication to GitHub, CurseForge and Wago. The NAS browser queue
+handles description edits and Ko-fi posts with separate previews and approvals. [Release guide](docs/releasing.md)
 
 ### In game
 

@@ -8,3 +8,5 @@ ignore:
   - docs
   - media
   - tests
+  - tools
+  - release.toml

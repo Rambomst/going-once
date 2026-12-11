@@ -197,7 +197,16 @@ function Session:rows()
 	local frames = self:list().ScrollBox:GetFrames()
 	for _, row in ipairs(frames) do
 		if row.rowData then
-			out[#out + 1] = row
+			local shown = row
+			if row:GetAlpha() == 0 then
+				for _, child in ipairs({ row:GetParent():GetChildren() }) do
+					if child.rowData and child:IsShown() and select(2, child:GetPoint(1)) == row then
+						shown = child
+						break
+					end
+				end
+			end
+			out[#out + 1] = shown
 		end
 	end
 	return out
@@ -480,6 +489,107 @@ test("the browse list gets a Buy column", function()
 	eq(#s:rows() > 0, true, "rows shown")
 	eq(s:label(2001), "Buy", "sword label")
 	ok(s:enabled(2001), "sword button enabled")
+	noAddonErrors(s)
+end)
+
+test("Available sorts the displayed rows both ways and hands sorting back to Blizzard", function()
+	local s = open()
+	local available = s.G.GoingOnceAvailableHeader
+	local function order()
+		local ids = {}
+		for _, row in ipairs(s:rows()) do
+			ids[#ids + 1] = row.rowData.itemKey.itemID
+		end
+		return table.concat(ids, ",")
+	end
+	local function click(header)
+		s.sim:click(header)
+		s.server:tick(0.3)
+	end
+	local original = order()
+	local price, name
+	for native in s:list().tableBuilder:EnumerateHeaders() do
+		if native.sortOrder == s.G.Enum.AuctionHouseSortOrder.Price then
+			price = native
+		elseif native.sortOrder == s.G.Enum.AuctionHouseSortOrder.Name then
+			name = native
+		end
+	end
+	local queries = s.server:count("SendBrowseQuery")
+	ok(available:IsVisible() and available:IsEnabled(), "clickable Available header")
+	local _, native = available:GetPoint()
+	ok(
+		not available.Left:IsShown() and not available.Middle:IsShown() and not available.Right:IsShown(),
+		"one background"
+	)
+	eq(available:GetText() or "", "", "one label")
+	eq(native:GetText(), s.G.AUCTION_HOUSE_BROWSE_HEADER_QUANTITY, "Blizzard draws the Available label")
+	local highlight, reference = available:GetHighlightTexture(), name:GetHighlightTexture()
+	ok(highlight and reference and reference:GetTexture(), "both enabled buttons have hover artwork")
+	eq(highlight:GetParent(), available, "the button receiving the mouse owns its highlight")
+	eq(highlight:GetTexture(), reference:GetTexture(), "the same blue highlight as Name")
+	eq(highlight:GetBlendMode(), reference:GetBlendMode(), "the same blending as Name")
+	eq(highlight:GetNumPoints(), reference:GetNumPoints(), "the same number of highlight anchors")
+	for i = 1, reference:GetNumPoints() do
+		local point, _, relative, x, y = reference:GetPoint(i)
+		local other, _, otherRelative, dx, dy = highlight:GetPoint(i)
+		eq(other, point, "highlight anchor")
+		eq(otherRelative, relative, "highlight relative point")
+		eq(dx, x, "highlight horizontal offset")
+		eq(dy, y, "highlight vertical offset")
+	end
+	click(available)
+	eq(order(), "2589,118,2002,2001,2006,2003,2004,2005", "most available first, ties in server order")
+	ok(native.Arrow:IsShown() and not price.Arrow:IsShown(), "only Available has the native sort arrow")
+	click(available)
+	eq(order(), "2003,2004,2005,2001,2006,2002,118,2589", "fewest available first")
+	eq(s.server:count("SendBrowseQuery"), queries, "sorting works without another query")
+	click(price)
+	eq(order(), original, "Blizzard displays the server order again")
+	ok(price.Arrow:IsShown() and not native.Arrow:IsShown(), "the Price arrow is back")
+	s.sim:click(s:row(2003))
+	s.server:tick(0.3)
+	eq(s.server:last("SendSearchQuery").taint, nil, "stock sorting returns row clicks to Blizzard")
+	noAddonErrors(s)
+end)
+
+test("Available keeps the Buy button on the item shown", function()
+	local s = open()
+	s.sim:click(s.G.GoingOnceAvailableHeader)
+	s.server:tick(0.1)
+	s:hoverButton(2001)
+	s:click(2001)
+	eq(s.server:last("PlaceBid").args[1], 101, "bought the sword shown on the sorted row")
+	noAddonErrors(s)
+end)
+
+test("Available merges new pages and refreshes into a rebuilt category layout", function()
+	local s = open()
+	local browse = s.G.AuctionHouseFrame.BrowseResultsFrame
+	local header = s.G.GoingOnceAvailableHeader
+	local results = s.server:browseResults()
+	s.server.browse = { results[2], results[3] } -- sword (2), helm (3)
+	s.server:fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+	s.sim:click(header)
+	s.server:tick(0.1)
+	eq(s:rows()[1].rowData.itemKey.itemID, 2002, "helm leads the first page")
+	browse.pendingExtraColumnInfo = "Skill"
+	browse.tableBuilderLayoutDirty = true
+	s.server:fire("AUCTION_HOUSE_BROWSE_RESULTS_ADDED", { results[8] }) -- cloth (40)
+	s.server:tick(0.1)
+	eq(s:rows()[1].rowData.itemKey.itemID, 2589, "the new page is merged")
+	local _, target = header:GetPoint()
+	eq(target:GetText(), s.G.AUCTION_HOUSE_BROWSE_HEADER_QUANTITY, "still anchored to Available next to Skill")
+	results[2].totalQuantity = 50
+	s.server.browse = { results[2], results[3], results[8] }
+	s.server:fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+	s.server:tick(0.1)
+	eq(s:rows()[1].rowData.itemKey.itemID, 2001, "a same-size refresh with new quantities is sorted")
+	s.sim:click(s:rows()[1])
+	s.server:tick(0.3)
+	local query = s.server:last("SendSearchQuery")
+	eq(query.args[1].itemID, 2001, "Blizzard opened the sorted item")
+	ok(s.G.AuctionHouseFrame.ItemBuyFrame:IsShown(), "the item view opened")
 	noAddonErrors(s)
 end)
 
@@ -845,6 +955,36 @@ local function fillers(count)
 	end
 	return items
 end
+
+test("Available keeps the visible quantity and Buy button together when rows are recycled", function()
+	local items = fillers(60)
+	for i, item in ipairs(items) do
+		item.auctions[1].quantity = i
+	end
+	local s = open({ spec = { items = items, commodities = {} } })
+	-- The sim's number formatter returns an empty string. These quantities are all below 1,000.
+	s.sim.impl.BreakUpLargeNumbers = tostring
+	s.sim:click(s.G.GoingOnceAvailableHeader)
+	local box = s:list().ScrollBox
+	s.sim.run(function()
+		box:ScrollToEnd(true)
+	end)
+	s.server:tick(0.3)
+	local rows = s:rows()
+	local last = rows[#rows]
+	eq(last.rowData.itemKey.itemID, 3001, "the least available item is at the bottom")
+	local native = select(2, last:GetPoint(1))
+	for i, column in ipairs(s:list().tableBuilder:GetColumns()) do
+		if column.pool:GetTemplate() == "AuctionHouseTableCellQuantityTemplate" then
+			eq(last.cells[i].Text:GetText(), "1", "the visible quantity is for the sorted item")
+			eq(select(2, last.cells[i]:GetPoint(1)), native.cells[i], "the quantity stays in its column")
+		end
+	end
+	s:hoverButton(3001)
+	s:click(3001)
+	eq(s.server:last("PlaceBid").args[1], 9001, "the recycled button bought that item's auction")
+	noAddonErrors(s)
+end)
 
 -- The list scrolled down a few rows; returns its scroll box and the offset.
 local function scrolled(s)
@@ -1975,6 +2115,122 @@ test("the Post list shows what the auction house takes from your bags, most valu
 	s.sim:click(s.G.AuctionHouseFrame.BuyTab)
 	s.server:tick(0.2)
 	ok(not s.G.GoingOnceSellList:IsVisible(), "hidden on the Buy tab")
+	noAddonErrors(s)
+end)
+
+test("the Post list uses the auction house title bar and row hover, including over Post", function()
+	local s = selling()
+	local panel = s.G.GoingOnceSellList
+	eq(panel:GetTitleText():GetText(), "Sell from your bags", "title in the panel's own title bar")
+	local row = s:sellRow(118)
+	eq(row.HighlightTexture:GetAtlas(), "auctionhouse-ui-row-highlight", "native row hover artwork")
+	eq(row:GetHeight(), 20, "auction list row height")
+	ok(not row.HighlightTexture:IsShown(), "idle row")
+	s.sim:hover(row)
+	ok(row.HighlightTexture:IsShown(), "hovering the item highlights its row")
+	s.sim:hover(row.Post)
+	ok(row.HighlightTexture:IsShown(), "hovering Post still highlights its row")
+	s.sim:hover(s:sellRow(2001))
+	ok(not row.HighlightTexture:IsShown(), "leaving clears the previous row")
+	noAddonErrors(s)
+end)
+
+test("the Post list matches the built-in Sell scrollbar and keeps the side handle clear", function()
+	local s = selling()
+	local auction = s.G.AuctionHouseFrame
+	local native = auction.ItemSellList
+	local panel = s.G.GoingOnceSellList
+	local bar = panel.ScrollBox.registeredScrollBar
+	ok(bar:IsVisible() and bar.Track:IsVisible(), "the track stays visible when all items fit")
+	ok(not bar.Back:IsEnabled() and not bar.Forward:IsEnabled(), "both arrows are disabled")
+	local grip = panel.ResizeGrip
+	local handle
+	for _, region in ipairs({ grip:GetRegions() }) do
+		if region:GetAtlas() == "lootroll-resizehandle" then
+			handle = region
+		end
+	end
+	ok(handle and handle:IsVisible(), "the side handle is visible before hovering")
+	local _, handleY = handle:GetCenter()
+	eq(handleY, select(2, panel:GetCenter()), "handle halfway down the side")
+	ok(handle:GetHeight() > handle:GetWidth() and handle:GetLeft() >= grip:GetLeft(), "vertical grip inside its button")
+	for _, width in ipairs({ 300, 380 }) do
+		s.sim.run(function()
+			panel:SetWidth(width)
+		end)
+		eq(
+			panel:GetRight() - panel.ScrollBox:GetRight(),
+			auction:GetRight() - native.ScrollBox:GetRight(),
+			"row gutter"
+		)
+		eq(panel:GetRight() - bar.Back:GetRight(), auction:GetRight() - native.ScrollBar.Back:GetRight(), "arrow inset")
+		eq(bar.Back:GetTop(), native.ScrollBar.Back:GetTop(), "upper arrows line up")
+		eq(bar.Forward:GetBottom(), native.ScrollBar.Forward:GetBottom(), "lower arrows line up")
+		eq(bar.Track:GetHeight(), native.ScrollBar.Track:GetHeight(), "track length")
+		eq(bar.Track:GetWidth(), native.ScrollBar.Track:GetWidth(), "track width")
+		ok(bar.Back:GetRight() < grip:GetLeft(), "the resize button is clear of the scrollbar")
+	end
+	noAddonErrors(s)
+end)
+
+test("the Post list can be dragged wider and remembers the width on the next login", function()
+	local s = selling()
+	local panel = s.G.GoingOnceSellList
+	local grip = panel.ResizeGrip
+	local left, height = panel:GetLeft(), panel:GetHeight()
+	local row = s:sellRow(118)
+	local postLeft = row.Post:GetLeft()
+	local function dragBy(delta)
+		s.sim.mouseX = panel:GetRight() * panel:GetEffectiveScale()
+		s.sim.run(function()
+			grip:GetScript("OnDragStart")(grip)
+		end)
+		s.sim.mouseX = s.sim.mouseX + delta * panel:GetEffectiveScale()
+		s.server:tick(0.1)
+		s.sim.run(function()
+			grip:GetScript("OnDragStop")(grip)
+		end)
+	end
+	eq(panel:GetWidth(), 300, "default width")
+	dragBy(80)
+	eq(panel:GetWidth(), 380, "widened with the mouse")
+	eq(panel:GetLeft(), left, "still docked")
+	eq(panel:GetHeight(), height, "only the width changes")
+	eq(s:sellRow(118).Post:GetLeft(), postLeft + 80, "the extra space goes to the row")
+	local restored = selling({ saved = s.sim:savedState() })
+	eq(restored.G.GoingOnceSellList:GetWidth(), 380, "restored after login")
+	dragBy(10000)
+	ok(panel:GetRight() <= s.G.UIParent:GetRight(), "the grip stays on screen")
+	dragBy(-10000)
+	eq(panel:GetWidth(), 300, "can return to the original size")
+	noAddonErrors(s)
+	noAddonErrors(restored)
+end)
+
+test("the Post list uses background and scrollbar artwork shipped with Forever", function()
+	local bags, reagents = {}, {}
+	for i = 1, 16 do
+		bags[i] = { itemID = 3000 + i }
+		reagents[i] = { itemID = 4000 + i }
+	end
+	local s = selling({ spec = { bags = bags, reagentBag = reagents } })
+	local scrollBox = s.G.GoingOnceSellList.ScrollBox
+	local _, inset = scrollBox:GetPoint(1)
+	local background = inset.Bg:GetAtlas()
+	eq(background, "auctionhouse-background-sell-right", "show only the sell list's region of the texture sheet")
+	ok(s.G.C_Texture.GetAtlasInfo(background), "sell background exists in the client")
+	local bar = scrollBox.registeredScrollBar
+	for _, part in ipairs({ "Begin", "Middle", "End" }) do
+		local texture = bar.Track[part]
+		local atlas = texture and texture:GetAtlas()
+		ok(atlas and s.G.C_Texture.GetAtlasInfo(atlas), "missing scrollbar track artwork for " .. part)
+	end
+	s.sim.run(function()
+		bar:SetScrollPercentage(1, true)
+	end)
+	s.server:tick(0.1)
+	ok(scrollBox:GetDerivedScrollOffset() > 0, "the scrollbar moves the sell list")
+	s:sellRow(4016)
 	noAddonErrors(s)
 end)
 

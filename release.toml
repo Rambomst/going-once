@@ -1,0 +1,47 @@
+schema = 1
+name = "Going Once"
+repository = "Rambomst/going-once"
+changelog = "CHANGELOG.md"
+listing = "docs/curseforge.md"
+announcement = "docs/announcement.md"
+
+[package]
+folder = "GoingOnce"
+suffix = "-forever"
+files = ["GoingOnce.toc", "GoingOnce.lua", "Prices.lua", "Tooltip.lua", "Sell.lua", "GoingOnce.xml", "LICENSE"]
+toc = "GoingOnce.toc"
+flavor = "forever"
+interface = 16001
+
+[targets.github]
+url = "https://github.com/Rambomst/going-once/releases"
+sync_description = true
+
+[targets.curseforge]
+project_id = "1809633"
+game_version = "1.60.1"
+game_version_type = 88568
+url = "https://www.curseforge.com/wow/addons/going-once"
+
+[targets.wago]
+project_id = "BKpE8ZGE"
+patches = { forever = ["1.60.1"] }
+url = "https://addons.wago.io/addons/going-once"
+
+[[browser]]
+id = "curseforge-description"
+recipe = "going-once-curseforge"
+content = "description"
+url = "https://www.curseforge.com/wow/addons/going-once"
+
+[[browser]]
+id = "wago-description"
+recipe = "going-once-wago"
+content = "description"
+url = "https://addons.wago.io/addons/going-once"
+
+[[browser]]
+id = "kofi-post"
+recipe = "ram01-kofi"
+content = "announcement"
+url = "https://ko-fi.com/ram01"
