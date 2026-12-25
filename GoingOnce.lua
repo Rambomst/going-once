@@ -1,6 +1,7 @@
 -- Going Once: a Buyout button on every row of the auction house's browse list (WoW: Forever). This file holds the
--- Buy column, the reads it shares with the Post list (Sell.lua) and the settings; Prices.lua keeps the prices every
--- scan and read finds, Tooltip.lua shows them on items.
+-- Buy column, the reads it shares with the Post list (Sell.lua) and the Shopping list (Shopping.lua), and the
+-- settings; Prices.lua keeps the prices every scan and read finds, Tooltip.lua shows them on items, Recipes.lua works
+-- out what your tracked recipes need.
 --
 -- Forever runs the modern auction house. A browse row only carries the item and its lowest price, and buying
 -- gear needs an auction ID that only an item search returns; the server also only takes a bid on an auction
@@ -82,6 +83,9 @@ local DEFAULTS = {
 	sellList = true,
 	postAboveFew = true,
 	hideJunk = true,
+	-- Extras not everyone wants, so off by default: until one is turned on, nothing of it listens or shows.
+	shoppingList = false,
+	craftCost = false,
 }
 
 local db
@@ -415,6 +419,11 @@ local function Send(offer, refresh)
 		return
 	end
 	queued = nil
+	-- A trade good can have an offer under two keys (a browse row's and the Shopping list's). Its answer names only the
+	-- item, so it goes to the one asked about last.
+	if offer.commodity then
+		commodityOffers[offer.itemKey.itemID] = offer
+	end
 	local sentAt = offer.sentAt
 	if offer.refresh then
 		listenUntil = math.max(listenUntil or 0, sentAt + REFRESH_WINDOW)
@@ -615,7 +624,7 @@ end
 -- refresh: see Send.
 local function Want(slot, refresh)
 	local row = slot.rowData
-	if not row or row.totalQuantity == 0 then
+	if not row or row.totalQuantity == 0 or slot.need == 0 then
 		return
 	end
 	local commodity = slot:Commodity()
@@ -875,7 +884,8 @@ local function BuyItem(slot)
 	if offer.price > GetMoney() then
 		return
 	end
-	local wantsConfirm = offer.price > slot.rowData.minPrice or Expensive(offer.price)
+	-- A Shopping row shows the price its read found, so only the browse list can show a lower one.
+	local wantsConfirm = (not slot.need and offer.price > slot.rowData.minPrice) or Expensive(offer.price)
 	local confirmed = confirming
 		and confirming.key == offer.key
 		and confirming.auctionID == offer.auctionID
@@ -929,10 +939,12 @@ local function BuyCommodity(slot)
 		end
 		return
 	end
-	local quantity = Amount(itemID)
+	local quantity = slot:Amount(offer)
 	if row.minPrice * quantity > GetMoney() then
 		return
 	end
+	-- A Shopping row shows what its read costs in all, so that total is what the click agrees to.
+	local total, enough = Estimate(offer, quantity)
 	p = {
 		kind = "commodity",
 		key = offer.key,
@@ -940,6 +952,7 @@ local function BuyCommodity(slot)
 		itemID = itemID,
 		quantity = quantity,
 		expectUnit = row.minPrice,
+		expectTotal = slot.need and enough and total or nil,
 		state = "quoting",
 	}
 	purchase = p
@@ -1043,16 +1056,12 @@ end
 -- Slots
 ---------------------------------------------------------------------------------------------------------------
 
-local function SlotFor(row)
-	local slot = slots[row]
-	if slot then
-		return slot
-	end
-	slot = setmetatable({ row = row }, Slot)
-	local button = CreateFrame("Button", nil, column, "UIPanelButtonTemplate")
+-- A row's slot with its Buy button, a child of `parent`. The Shopping list's rows get theirs here too: a slot with a
+-- `need` buys that many instead of the amount kept for the item.
+local function NewSlot(row, parent)
+	local slot = setmetatable({ row = row }, Slot)
+	local button = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
 	button:SetSize(BUTTON_WIDTH, BUTTON_HEIGHT)
-	-- Rows span the scroll box, so their right edge is the column's left one.
-	button:SetPoint("LEFT", row, "RIGHT", (COLUMN_WIDTH - BUTTON_WIDTH) / 2, 0)
 	button:SetNormalFontObject(GameFontNormalSmall)
 	button:SetHighlightFontObject(GameFontHighlightSmall)
 	button:SetDisabledFontObject(GameFontDisableSmall)
@@ -1072,6 +1081,17 @@ local function SlotFor(row)
 	end)
 	slot.button = button
 	slots[row] = slot
+	return slot
+end
+ns.NewSlot = NewSlot
+
+local function SlotFor(row)
+	local slot = slots[row]
+	if not slot then
+		slot = NewSlot(row, column)
+		-- Rows span the scroll box, so their right edge is the column's left one.
+		slot.button:SetPoint("LEFT", row, "RIGHT", (COLUMN_WIDTH - BUTTON_WIDTH) / 2, 0)
+	end
 	return slot
 end
 
@@ -1103,6 +1123,18 @@ function Slot:Commodity()
 	return commodity
 end
 
+-- How many of a trade good a click buys: what a Shopping row still needs, or all there is once its read says that is
+-- less; else the amount kept for the item.
+function Slot:Amount(offer)
+	if not self.need then
+		return Amount(self.rowData.itemKey.itemID)
+	end
+	if offer and Usable(offer) and offer.full and offer.available > 0 then
+		return math.min(self.need, offer.available)
+	end
+	return self.need
+end
+
 function Slot:OnEnter()
 	local row = self.row
 	if row.HighlightTexture then
@@ -1124,11 +1156,16 @@ end
 function Slot:OnClick(mouseButton)
 	local row = self.rowData
 	local commodity = row and self:Commodity()
-	if commodity == nil or row.totalQuantity == 0 then
+	if commodity == nil or row.totalQuantity == 0 or self.need == 0 then
 		return
 	end
-	-- Shift-click picks an amount at a vendor too.
-	if mouseButton == "RightButton" or IsShiftKeyDown() then
+	if self.need then
+		-- The Want box says how many.
+		if mouseButton == "RightButton" then
+			return
+		end
+	elseif mouseButton == "RightButton" or IsShiftKeyDown() then
+		-- Shift-click picks an amount at a vendor too.
 		AskAmount(self)
 		return
 	end
@@ -1178,15 +1215,18 @@ local function EstimateGear(offer, amount)
 	end
 	return total, false
 end
+ns.EstimateGear = EstimateGear
 
 -- A gear tooltip's last lines: how many of a batch are left to buy, and how to choose that.
-local function AddBatchLines(tip, offer, left)
+local function AddBatchLines(tip, offer, left, need)
 	if left then
 		local total, enough = EstimateGear(offer, left)
 		tip[#tip + 1] = enough and string.format("Buying %d, one per click: about %s in all.", left, Money(total))
 			or string.format("Buying %d, one per click.", left)
 	end
-	tip[#tip + 1] = CHOOSE_AMOUNT
+	if not need then
+		tip[#tip + 1] = CHOOSE_AMOUNT
+	end
 end
 
 -- The button's text, whether it can be clicked, and a shorter text for when the first does not fit. The lines
@@ -1217,14 +1257,25 @@ function Slot:State(tip)
 		end
 		return BOUGHT, false
 	end
+	local need = self.need
+	if need == 0 and not p then
+		if tip then
+			tip[1] = "You have enough for your tracked recipes."
+		end
+		return Green("Done"), false
+	end
 
 	if commodity then
-		local amount = Amount(row.itemKey.itemID)
+		local amount = self:Amount(offer)
 		if p and p.state == "quoted" then
 			local affordable = p.totalPrice <= money
 			if tip then
 				tip[1] = string.format("%d for %s (%s each).", p.quantity, Money(p.totalPrice), Money(p.unitPrice))
-				if p.unitPrice > p.expectUnit then
+				if p.expectTotal then
+					if p.totalPrice > p.expectTotal then
+						tip[#tip + 1] = Orange("More than the row showed (" .. Money(p.expectTotal) .. ").")
+					end
+				elseif p.unitPrice > p.expectUnit then
 					tip[#tip + 1] = Orange("More than the list shows (" .. Money(p.expectUnit) .. " each).")
 				end
 				tip[#tip + 1] = affordable and Green("Click to buy at this price.")
@@ -1262,18 +1313,23 @@ function Slot:State(tip)
 		local affordable = cost <= money
 		if tip then
 			tip[1] = amount > 1 and string.format("Buys %d, cheapest first.", amount) or "Buys one."
-			tip[2] = CHOOSE_AMOUNT
+			if not need then
+				tip[2] = CHOOSE_AMOUNT
+			elseif amount < need then
+				tip[2] = Orange(string.format("Only %d for sale of the %d you need.", amount, need))
+			end
 			if not read then
-				tip[3] = "Click to check the price first."
+				tip[#tip + 1] = "Click to check the price first."
 			elseif enough then
-				tip[3] = "About " .. Money(total) .. "."
+				tip[#tip + 1] = "About " .. Money(total) .. "."
 			elseif offer.full then
-				tip[3] = Orange(string.format("Only %d for sale.", offer.available))
+				tip[#tip + 1] = Orange(string.format("Only %d for sale.", offer.available))
 			end
 			if not affordable then
 				tip[#tip + 1] = Red("You don't have enough gold.")
 			elseif db.autoConfirm then
-				tip[#tip + 1] = "One click buys when the price matches the list. If it costs more, you confirm."
+				tip[#tip + 1] = need and "One click buys at this price. If it costs more, you confirm."
+					or "One click buys when the price matches the list. If it costs more, you confirm."
 			else
 				tip[#tip + 1] = "The next click confirms the price."
 			end
@@ -1282,6 +1338,9 @@ function Slot:State(tip)
 	end
 
 	local left = batches[key]
+	if need then
+		left = need > 1 and need or nil
+	end
 	local buy = left and ("Buy (" .. left .. ")") or "Buy"
 	if p then
 		if tip then
@@ -1312,7 +1371,7 @@ function Slot:State(tip)
 			end
 			return Orange(Money(price)), true, Orange("Confirm")
 		end
-		if price > row.minPrice then
+		if price > row.minPrice and not need then
 			if tip then
 				tip[2] = Orange("More than the list shows: the cheaper ones are gone.")
 				tip[3] = "Click twice to buy."
@@ -1325,7 +1384,7 @@ function Slot:State(tip)
 			else
 				tip[2] = Green("Click to buy.")
 			end
-			AddBatchLines(tip, offer, left)
+			AddBatchLines(tip, offer, left, need)
 		end
 		return buy, true
 	end
@@ -1345,7 +1404,7 @@ function Slot:State(tip)
 	end
 	if tip then
 		tip[1] = "Click to find the cheapest."
-		AddBatchLines(tip, offer, left)
+		AddBatchLines(tip, offer, left, need)
 	end
 	return buy, true
 end
@@ -1397,6 +1456,7 @@ function RefreshKey(key)
 		end
 	end
 	ns.RefreshSellKey(key)
+	ns.RefreshShoppingKey(key)
 end
 
 function Refresh(offer)
@@ -1405,6 +1465,7 @@ end
 
 function RefreshAll()
 	ns.RefreshSell()
+	ns.RefreshShopping()
 	if not column or not column:IsVisible() then
 		return
 	end
@@ -1827,6 +1888,7 @@ local function SetUp()
 
 	ns.SetUpStatus()
 	ns.SetUpSell()
+	ns.SetUpShopping()
 end
 
 local function Reset()
@@ -2025,6 +2087,18 @@ local function RegisterSettings()
 
 	Checkbox("announce", "Chat lines", "A chat line after every purchase, post and scan, with the item and the price.")
 
+	Checkbox(
+		"shoppingList",
+		"Shopping list for tracked recipes",
+		"Tick Track Recipe in the Professions window and choose how many to make in the Want box beside it. The Buy tab then opens with the reagents you still need, after your bags, bank and mail, each with a Buy button for the missing amount. Any search you make takes its place."
+	)
+
+	Checkbox(
+		"craftCost",
+		"Craft cost in the tracker's menu",
+		"Right-click a tracked recipe in the objective tracker to whisper what its reagents cost to whoever whispered you last or to your target, or to put it in your chat box."
+	)
+
 	Settings.RegisterInitializer(
 		category,
 		Settings.CreateElementInitializer("GoingOnceButtonControlTemplate", {
@@ -2072,7 +2146,9 @@ ns.Log = Log
 ns.ItemText = ItemText
 ns.ErrorText = ErrorText
 ns.offers = offers
+ns.kinds = kinds
 ns.Offer = Offer
+ns.Estimate = Estimate
 ns.Send = Send
 ns.Waiting = Waiting
 ns.Fresh = Fresh
@@ -2128,11 +2204,14 @@ function handlers.ADDON_LOADED(name)
 		ns.db = db
 		ns.LoadPrices()
 		RegisterSettings()
+		ns.RecipeSettingsChanged()
 		if C_AddOns.IsAddOnLoaded("Blizzard_AuctionHouseUI") then
 			SetUp()
 		end
 	elseif name == "Blizzard_AuctionHouseUI" and db then
 		SetUp()
+	elseif name == "Blizzard_Professions" and db then
+		ns.SetUpWantBox()
 	end
 end
 
@@ -2176,8 +2255,10 @@ end
 local function ItemBought(auctionID)
 	local p = purchase
 	if p and p.kind == "item" and p.auctionID == auctionID then
+		ns.OnBought(p.offer.itemKey.itemID, 1)
 		Succeed(p)
 	elseif Late("item") and late.auctionID == auctionID then
+		ns.OnBought(late.offer.itemKey.itemID, 1)
 		BoughtAfterAll()
 	end
 end
@@ -2248,7 +2329,13 @@ function handlers.COMMODITY_PRICE_UPDATED(unitPrice, totalPrice)
 	p.state = "quoted"
 	-- An error while quoting answered something else.
 	p.errorCode = nil
-	if db.autoConfirm and unitPrice <= p.expectUnit and totalPrice <= GetMoney() and not Expensive(totalPrice) then
+	local asShown
+	if p.expectTotal then
+		asShown = totalPrice <= p.expectTotal
+	else
+		asShown = unitPrice <= p.expectUnit
+	end
+	if db.autoConfirm and asShown and totalPrice <= GetMoney() and not Expensive(totalPrice) then
 		p.auto = true
 		if C_AuctionHouse.IsThrottledMessageSystemReady() then
 			Confirm(p)
@@ -2272,6 +2359,8 @@ end
 function handlers.COMMODITY_PURCHASE_SUCCEEDED()
 	local p = purchase
 	Log("event commodity bought", p and p.state)
+	-- First, so the Shopping list's rows know it is on its way before they are drawn again.
+	ns.OnCommodityBought()
 	if p and p.kind == "commodity" and p.state == "buying" then
 		Succeed(p)
 	elseif not p and Late("commodity") then

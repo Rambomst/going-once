@@ -231,6 +231,7 @@ local function Announce()
 		xpcall(callback, geterrorhandler())
 	end
 	ns.RefreshSell()
+	ns.RefreshShopping()
 end
 
 local function Changed()
@@ -839,6 +840,7 @@ function ns.SettingsChanged()
 	UpdateStatus()
 	ns.UpdateSellShown()
 	ns.RebuildSell()
+	ns.RecipeSettingsChanged()
 end
 
 ---------------------------------------------------------------------------------------------------------------

@@ -5,6 +5,7 @@
 ## Version: @project-version@
 ## IconTexture: Interface\Icons\INV_Misc_Coin_01
 ## SavedVariables: GoingOnceDB, GoingOncePrices
+## SavedVariablesPerCharacter: GoingOnceCharDB
 ## OptionalDeps: Auctionator
 ## X-Curse-Project-ID: 1809633
 ## X-Wago-ID: BKpE8ZGE
@@ -13,4 +14,6 @@ GoingOnce.lua
 Prices.lua
 Tooltip.lua
 Sell.lua
+Recipes.lua
+Shopping.lua
 GoingOnce.xml

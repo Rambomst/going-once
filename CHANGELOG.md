@@ -1,5 +1,21 @@
 # Changelog
 
+## v1.7.0
+
+Two extras for crafters, both off until you turn them on in the settings (`/goingonce`). Left off, nothing changes.
+
+- **Shopping list for tracked recipes.** Tick Blizzard's Track Recipe box in the Professions window and say how many
+  to make in the Want box beside it. The Buy tab then opens with the reagents you still need, after your bags, bank
+  and mail, each with a Buy button for the missing amount and what it costs. Any search you make takes its place, and
+  a button under the list brings it back.
+  - What vendors sell is named under the list instead of bought here at a markup.
+  - Track the recipe for a reagent you make yourself (a bolt of cloth) and the list buys its cloth instead.
+  - The Want box counts down as you craft.
+- **Craft cost in the tracker's menu.** Right-click a tracked recipe in the objective tracker to whisper what its
+  reagents cost to whoever whispered you last or to your target, or to put the line in your chat box.
+- `GoingOnceAPI.GetWanted()` tells other addons what your tracked recipes still need. Bulk Goods 1.1.0 uses it at
+  vendors.
+
 ## v1.6.0
 
 - **Sort by Available.** Click the column heading to see the most units listed first. Click again for the fewest.

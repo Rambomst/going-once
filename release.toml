@@ -6,7 +6,7 @@ changelog = "CHANGELOG.md"
 [package]
 folder = "GoingOnce"
 suffix = "-forever"
-files = ["GoingOnce.toc", "GoingOnce.lua", "Prices.lua", "Tooltip.lua", "Sell.lua", "GoingOnce.xml", "LICENSE"]
+files = ["GoingOnce.toc", "GoingOnce.lua", "Prices.lua", "Tooltip.lua", "Sell.lua", "Recipes.lua", "Shopping.lua", "GoingOnce.xml", "LICENSE"]
 toc = "GoingOnce.toc"
 flavor = "forever"
 interface = 16001

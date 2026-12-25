@@ -297,6 +297,7 @@ local function AddListings(row)
 		GameTooltip:AddDoubleLine(ns.Money(listing.price), count, 1, 1, 1, 1, 1, 1)
 	end
 end
+ns.AddListings = AddListings
 
 local function ShowPostTip(frame)
 	if not frame.row then

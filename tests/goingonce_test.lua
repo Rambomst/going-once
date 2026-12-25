@@ -2818,11 +2818,656 @@ test("junk stays off the Post list until the setting is turned off", function()
 end)
 
 ---------------------------------------------------------------------------------------------------------------
+-- The Shopping list for tracked recipes, and the craft cost in the tracker's menu
+---------------------------------------------------------------------------------------------------------------
+
+local ROBE, BAG, ROD = 18401, 18402, 18403
+
+local SHOP = {
+	money = 100 * GOLD,
+	items = {
+		{ itemID = 2001, name = "Test Sword", auctions = { { id = 101, buyout = 2 * GOLD } } },
+		-- A single item, listed under its item level as Forever does.
+		{
+			itemID = 7001,
+			name = "Golden Rod",
+			itemLevel = 20,
+			auctions = { { id = 701, buyout = 1 * GOLD }, { id = 702, buyout = 2 * GOLD } },
+		},
+	},
+	commodities = {
+		{
+			itemID = 14047,
+			name = "Runecloth",
+			itemLevel = 50,
+			tiers = { { unitPrice = 10 * SILVER, quantity = 20 }, { unitPrice = 12 * SILVER, quantity = 100 } },
+		},
+		{ itemID = 14342, name = "Mooncloth", tiers = { { unitPrice = 90 * SILVER, quantity = 3 } } },
+	},
+	known = {
+		{ itemID = 14341, name = "Rune Thread" },
+		{ itemID = 12938, name = "Blood of Heroes", bind = 1 },
+		{ itemID = 90001, name = "Test Robe" },
+		{ itemID = 90002, name = "Test Bag" },
+		{ itemID = 90003, name = "Test Rod" },
+	},
+	recipes = {
+		{ id = ROBE, name = "Test Robe", makes = 90001, reagents = { { 14047, 8 }, { 14341, 2 }, { 12938, 1 } } },
+		{ id = BAG, name = "Test Bag", makes = 90002, reagents = { { 14047, 2 }, { 14342, 4 } } },
+		{ id = ROD, name = "Test Rod", makes = 90003, reagents = { { 7001, 2 } } },
+	},
+	tracked = { ROBE },
+}
+
+-- The auction house just opened with the Shopping list on. opts.spec changes parts of SHOP, opts.want the crafts by
+-- recipe, opts.settings the other settings.
+local function shopping(opts)
+	opts = opts or {}
+	local spec = deepcopy(SHOP)
+	for k, v in pairs(opts.spec or {}) do
+		spec[k] = v
+	end
+	local settings = { shoppingList = true, scanOnOpen = false }
+	for k, v in pairs(opts.settings or {}) do
+		settings[k] = v
+	end
+	return open({
+		noSearch = true,
+		spec = spec,
+		saved = { GoingOnceDB = settings, GoingOnceCharDB = opts.char or { want = opts.want } },
+	})
+end
+
+function Session:shopFrames()
+	local out = {}
+	for _, frame in ipairs(self.G.GoingOnceShoppingList.ScrollBox:GetFrames()) do
+		if frame.row and frame:IsShown() then
+			out[#out + 1] = frame
+		end
+	end
+	return out
+end
+
+function Session:shopRow(itemID)
+	for _, frame in ipairs(self:shopFrames()) do
+		if frame.row.itemID == itemID then
+			return frame
+		end
+	end
+	error("no Shopping row for item " .. itemID, 2)
+end
+
+-- The rows top to bottom: "Runecloth 0/8, Mooncloth 1/4".
+function Session:shopNames()
+	local out = {}
+	for _, frame in ipairs(self:shopFrames()) do
+		out[#out + 1] = plain(frame.Name:GetText()) .. " " .. plain(frame.Have:GetText())
+	end
+	return table.concat(out, ", ")
+end
+
+function Session:shopLabel(itemID)
+	return plain(self:shopRow(itemID).Buy:GetText() or "")
+end
+
+function Session:shopShown()
+	local view = self.G.GoingOnceShoppingList
+	return view ~= nil and view:IsVisible()
+end
+
+-- Rests the mouse on the row's button, which reads the item, and clicks it `times` times.
+function Session:shopBuy(itemID, times)
+	local button = self:shopRow(itemID).Buy
+	self.sim:hover(button)
+	self.server:tick(0.4)
+	for _ = 1, times or 1 do
+		self.sim:click(button)
+		self.server:tick(0.5)
+	end
+end
+
+function Session:charDB()
+	return self.sim:savedState().GoingOnceCharDB
+end
+
+-- One craft of the recipe finished.
+function Session:fireCast(recipeID)
+	self.server:fire("UNIT_SPELLCAST_SUCCEEDED", "player", "Cast-3-0-0-0-0-0", recipeID)
+	self.server:tick(0.05)
+end
+
+test("the Shopping list and craft cost are off until turned on, and then leave nothing behind", function()
+	local s = open({ noSearch = true, spec = SHOP })
+	s.server:tick(0.3)
+	eq(s.G.GoingOnceShoppingToggle, nil, "no button on the auction house")
+	eq(s.G.GoingOnceShoppingList, nil, "no list")
+	eq(next(s.G.GoingOnceAPI.GetWanted()), nil, "nothing wanted, for other addons")
+	s.sim:openProfessions(197)
+	eq(s.G.GoingOnceWantBox, nil, "no Want box")
+	eq(s:charDB(), nil, "nothing saved for the character")
+	eq(s.sim:savedState().GoingOnceDB.shoppingList, false, "off by default")
+	eq(s.sim:savedState().GoingOnceDB.craftCost, false, "and so is the cost")
+	noAddonErrors(s)
+end)
+
+test("the Shopping list opens over Blizzard's list with what tracked recipes still need", function()
+	local s = shopping({
+		want = { [ROBE] = 2 },
+		spec = { tracked = { ROBE, BAG }, bags = { { itemID = 14047, count = 5 } } },
+	})
+	ok(s:shopShown(), "shown as the auction house opens")
+	eq(s:shopNames(), "Runecloth 5/18, Mooncloth 0/4", "what is for sale here, in the tracker's order")
+	eq(s:list():GetAlpha(), 0, "Blizzard's list is not seen through it")
+	local view = s.G.GoingOnceShoppingList
+	eq(view.Elsewhere:GetText(), "From a vendor: 4 Rune Thread. Never for sale: 2 Blood of Heroes.", "the rest")
+	eq(s.G.GoingOnceShoppingToggle:GetText(), "Hide shopping list", "the button under it")
+	-- The game may announce what it tracks again.
+	s.server:fire("TRACKED_RECIPE_UPDATE", ROBE, true)
+	s.server:tick(0.1)
+	eq(s:shopNames(), "Runecloth 5/18, Mooncloth 0/4", "the count chosen before stays")
+	s.sim:click(s.G.AuctionHouseFrame.SellTab)
+	s.server:tick(0.2)
+	ok(not s:shopShown() and not s.G.GoingOnceShoppingToggle:IsVisible(), "gone on the Sell tab")
+	eq(s:list():GetAlpha(), 1, "Blizzard's list is itself again")
+	s.sim:click(s.G.AuctionHouseFrame.BuyTab)
+	s.server:tick(0.2)
+	ok(s:shopShown(), "back with the Buy tab")
+	noAddonErrors(s)
+end)
+
+test("the Shopping list stays away when nothing is missing", function()
+	local s = shopping({ spec = { bags = { { itemID = 14047, count = 20 } } } })
+	ok(not s:shopShown(), "not shown: only a vendor's thread and a soulbound reagent are missing")
+	ok(not s.G.GoingOnceShoppingToggle:IsVisible(), "nor its button")
+	noAddonErrors(s)
+end)
+
+test("one click on a Shopping row buys exactly what is missing, and it counts as yours in the mail", function()
+	local s = shopping({ want = { [ROBE] = 3 }, spec = { bags = { { itemID = 14047, count = 2 } } } })
+	eq(s:shopLabel(14047), "Buy 22", "the missing amount")
+	s.sim:hover(s:shopRow(14047).Buy)
+	s.server:tick(0.4)
+	eq(plain(s:shopRow(14047).Cost:GetText()), "2g 24s", "20 at 10s and 2 at 12s")
+	ok(s:tooltip():find("One click buys at this price", 1, true), "tooltip: " .. s:tooltip())
+	s.sim:click(s:shopRow(14047).Buy)
+	s.server:tick(0.5)
+	eq(s.server:last("StartCommoditiesPurchase").args[2], 22, "asked for the missing amount")
+	eq(s.server:count("ConfirmCommoditiesPurchase"), 1, "and bought on that click, though it spans two prices")
+	eq(s.server.money, 100 * GOLD - 224 * SILVER, "paid")
+	eq(s:shopNames(), "Runecloth 24/24", "it counts, in the mailbox")
+	s.server:tick(1)
+	eq(s:shopLabel(14047), "Done", "nothing more to buy")
+	s.sim:click(s:shopRow(14047).Buy)
+	s.server:tick(0.5)
+	eq(s.server:count("StartCommoditiesPurchase"), 1, "a click on Done buys nothing")
+	eq(s:charDB().mail[14047].count, 22, "remembered for the next login")
+	noAddonErrors(s)
+end)
+
+test("a Shopping row's total going up asks for a second click", function()
+	local s = shopping({ want = { [ROBE] = 3 } })
+	s.sim:hover(s:shopRow(14047).Buy)
+	s.server:tick(0.4)
+	-- Someone takes the cheap ones between the read and the click.
+	table.remove(s.server.commodities[14047].tiers, 1)
+	s.sim:click(s:shopRow(14047).Buy)
+	s.server:tick(0.4)
+	eq(s.server:count("ConfirmCommoditiesPurchase"), 0, "not bought")
+	eq(s:shopLabel(14047), "2g 88s", "the button asks at the new total")
+	ok(s:tooltip():find("More than the row showed (2g 48s)", 1, true), "tooltip: " .. s:tooltip())
+	s.sim:click(s:shopRow(14047).Buy)
+	s.server:tick(0.4)
+	eq(s.server:count("ConfirmCommoditiesPurchase"), 1, "the second click buys")
+	noAddonErrors(s)
+end)
+
+test("a Shopping purchase over the second-click amount asks first, as does one click turned off", function()
+	for name, settings in pairs({
+		["over the amount"] = { confirmAbove = 1 * GOLD },
+		["one click off"] = { autoConfirm = false },
+	}) do
+		local s = shopping({ want = { [ROBE] = 3 }, settings = settings })
+		s:shopBuy(14047)
+		eq(s.server:count("ConfirmCommoditiesPurchase"), 0, name .. ": not on the first click")
+		s.sim:click(s:shopRow(14047).Buy)
+		s.server:tick(0.4)
+		eq(s.server:count("ConfirmCommoditiesPurchase"), 1, name .. ": on the second")
+		noAddonErrors(s)
+	end
+end)
+
+test("fewer for sale than a recipe needs: the click buys them and the rest stays missing", function()
+	local s = shopping({ spec = { tracked = { BAG } } })
+	eq(s:shopNames(), "Runecloth 0/2, Mooncloth 0/4", "both missing")
+	s.sim:hover(s:shopRow(14342).Buy)
+	s.server:tick(0.4)
+	eq(s:shopLabel(14342), "Buy 3", "all there is")
+	ok(s:tooltip():find("Only 3 for sale of the 4 you need.", 1, true), "tooltip: " .. s:tooltip())
+	s.sim:click(s:shopRow(14342).Buy)
+	s.server:tick(1.5)
+	eq(s:shopNames(), "Runecloth 0/2, Mooncloth 3/4", "one still missing, in its place")
+	s.sim:leave()
+	s.sim:hover(s:shopRow(14342).Buy)
+	s.server:tick(0.4)
+	eq(plain(s:shopRow(14342).Cost:GetText()), "None listed", "and none left to buy")
+	noAddonErrors(s)
+end)
+
+test("a single item a recipe needs is found under its item level and bought one per click", function()
+	local s = shopping({ spec = { tracked = { ROD } } })
+	eq(s:shopNames(), "Golden Rod 0/2", "needed")
+	s.sim:hover(s:shopRow(7001).Buy)
+	s.server:tick(0.4)
+	eq(s.server:last("SendSearchQuery").args[1].itemLevel, 20, "searched under its item level")
+	eq(s:shopLabel(7001), "Buy (2)", "two, one per click")
+	eq(plain(s:shopRow(7001).Cost:GetText()), "3g", "for both")
+	s.sim:click(s:shopRow(7001).Buy)
+	s.server:tick(1.5)
+	eq(s:shopNames(), "Golden Rod 1/2", "one in the mail")
+	s.sim:click(s:shopRow(7001).Buy)
+	s.server:tick(1.5)
+	eq(s:shopNames(), "Golden Rod 2/2", "both")
+	eq(s.server.money, 97 * GOLD, "the cheapest first")
+	noAddonErrors(s)
+end)
+
+test("a search takes the Shopping list's place, and its button brings it back", function()
+	local s = shopping()
+	ok(s:shopShown(), "shown")
+	s:search()
+	ok(not s:shopShown(), "a search shows its results")
+	eq(s:list():GetAlpha(), 1, "in Blizzard's list")
+	local toggle = s.G.GoingOnceShoppingToggle
+	ok(toggle:IsVisible(), "the button is there")
+	eq(toggle:GetText(), "Shopping list (1)", "with how many reagents are missing")
+	s.sim:click(s.G.AuctionHouseFrame.SellTab)
+	s.server:tick(0.2)
+	s.sim:click(s.G.AuctionHouseFrame.BuyTab)
+	s.server:tick(0.2)
+	ok(not s:shopShown(), "it does not push itself in again")
+	s.sim:click(toggle)
+	s.server:tick(0.2)
+	ok(s:shopShown(), "a click shows it")
+	s.sim:click(toggle)
+	s.server:tick(0.2)
+	ok(not s:shopShown(), "and another hides it")
+	-- The Buy column still works under where it was.
+	s:click(14047)
+	s:click(14047)
+	ok(s.server:count("StartCommoditiesPurchase") >= 1, "the Buy column still buys")
+	s:closeHouse()
+	s:openHouse("Horde")
+	s.server:tick(0.2)
+	ok(s:shopShown(), "the next visit offers it again")
+	noAddonErrors(s)
+end)
+
+test("the scan on open leaves the Shopping list up and fills in its prices", function()
+	local s = shopping({ settings = { scanOnOpen = true } })
+	eq(plain(s:shopRow(14047).Cost:GetText()), "No price yet", "never seen")
+	s.server:tick(3)
+	eq(s.server:count("SendBrowseQuery"), 1, "the scan ran")
+	ok(s:shopShown(), "the list stayed")
+	eq(plain(s:shopRow(14047).Cost:GetText()), "80s", "about, from the cheapest")
+	eq(plain(s.G.GoingOnceShoppingList.Total:GetText()), "Total: about 80s", "in all")
+	noAddonErrors(s)
+end)
+
+test("Blizzard's own favorites search as the auction house opens leaves the Shopping list up", function()
+	local s = shopping({ spec = { favorites = { 2001 }, hasFavorites = true } })
+	s.server:tick(0.3)
+	eq(s.server:count("SearchForFavorites"), 1, "Blizzard searched")
+	ok(s:shopShown(), "still shown")
+	s.sim.run(function()
+		s.G.AuctionHouseFrame.SearchBar:StartFavoritesSearch()
+	end)
+	s.server:tick(0.3)
+	ok(not s:shopShown(), "the player's own favorites search takes its place")
+	noAddonErrors(s)
+end)
+
+test("rows keep their place while the Shopping list shows; it starts over the next time", function()
+	local s = shopping({ spec = { tracked = { ROBE, BAG } } })
+	s:shopBuy(14047)
+	s.server:tick(1)
+	eq(s:shopNames(), "Runecloth 10/10, Mooncloth 0/4", "the finished row stays, so the next click cannot miss")
+	s.sim:click(s.G.GoingOnceShoppingToggle)
+	s.sim:click(s.G.GoingOnceShoppingToggle)
+	s.server:tick(0.2)
+	eq(s:shopNames(), "Mooncloth 0/4", "gone once it is opened again")
+	noAddonErrors(s)
+end)
+
+test("the Want box shows beside Track Recipe while the recipe is tracked, and counts down as you craft", function()
+	local s = shopping({ spec = { tracked = {} } })
+	ok(not s:shopShown(), "nothing tracked, nothing shown")
+	s.sim:openProfessions(197)
+	local form = s.G.ProfessionsFrame.CraftingPage.SchematicForm
+	local box = s.G.GoingOnceWantBox
+	ok(box, "made with the Professions window")
+	ok(not box:IsShown(), "hidden while the recipe is not tracked")
+	local recipeID = form:GetRecipeInfo().recipeID
+	s.sim:click(form.TrackRecipeCheckbox)
+	s.server:tick(0.1)
+	ok(s.G.C_TradeSkillUI.IsRecipeTracked(recipeID, false), "tracked by Blizzard's own checkbox")
+	ok(box:IsShown(), "shown once tracked")
+	eq(box:GetValue(), 1, "for one craft")
+	ok(s.sim:overlap(box, form.TrackRecipeCheckbox) == 0, "clear of the checkbox")
+	s.sim.run(function()
+		box.IncrementButton:GetScript("OnMouseDown")(box.IncrementButton)
+		box.IncrementButton:GetScript("OnMouseUp")(box.IncrementButton)
+	end)
+	s.server:tick(0.1)
+	eq(s:charDB().want[recipeID], box:GetValue(), "kept for the character")
+	ok(box:GetValue() >= 2, "more crafts")
+	local before = box:GetValue()
+	s:fireCast(recipeID)
+	eq(box:GetValue(), before - 1, "a craft made counts down")
+	for _ = 1, before + 1 do
+		s:fireCast(recipeID)
+	end
+	eq(box:GetValue(), 0, "to none, and no further")
+	eq(next(s.G.GoingOnceAPI.GetWanted()), nil, "then nothing is needed")
+	s.sim:click(form.TrackRecipeCheckbox)
+	s.sim:click(form.TrackRecipeCheckbox)
+	s.server:tick(0.1)
+	eq(box:GetValue(), 1, "tracking it anew starts at one")
+	s.sim.run(function()
+		s.G.Settings.GetSetting("GoingOnce_shoppingList"):SetValue(false)
+	end)
+	s.server:tick(0.1)
+	ok(not box:IsShown(), "gone with the setting off, though the recipe is still tracked")
+	noAddonErrors(s)
+end)
+
+test("the bank counts, also before its first visit after a login", function()
+	local s = shopping({ spec = { bank = { { itemID = 14047, count = 3 } } } })
+	eq(s:shopNames(), "Runecloth 3/8", "counted by the client")
+	s = shopping({
+		spec = { bank = { { itemID = 14047, count = 3 } }, bankUncounted = true },
+		char = { bank = { [14047] = 5 } },
+	})
+	eq(s:shopNames(), "Runecloth 5/8", "what it held when last open, while the client does not count it")
+	s.server:openBank()
+	eq(s:shopNames(), "Runecloth 3/8", "what it holds now")
+	eq(s:charDB().bank[14047], 3, "and that is remembered")
+	noAddonErrors(s)
+end)
+
+test("mail counts until it is taken out, then the bags count it", function()
+	local s = shopping({ want = { [ROBE] = 3 } })
+	s:shopBuy(14047)
+	s.server:tick(1)
+	eq(s.G.GoingOnceAPI.GetWanted()[14047], nil, "all bought")
+	s.server:openMail()
+	eq(s:charDB().mail[14047].count, 24, "seen in the mailbox")
+	s.server:openMail(true)
+	eq(s:charDB().mail[14047], nil, "taken out")
+	eq(s.G.GoingOnceAPI.GetWanted()[14047], nil, "and still counted, in the bags")
+	-- A full mailbox shows only part of its mail, so what it does not show may still be there.
+	s = shopping({
+		char = { mail = { [14047] = { count = 4, at = os.time() - 86400 } } },
+		spec = { mail = { { itemID = 2001, count = 1 }, { itemID = 14047, count = 4 } }, mailShown = 1 },
+	})
+	s.server:openMail()
+	ok(s:charDB().mail[14047], "kept while the mailbox hides some")
+	noAddonErrors(s)
+end)
+
+test("turning the Shopping list on and off works at once", function()
+	local s = shopping({ settings = { shoppingList = false } })
+	local setting = s.G.Settings.GetSetting("GoingOnce_shoppingList")
+	eq(s.G.GoingOnceShoppingToggle, nil, "off")
+	s.sim.run(function()
+		setting:SetValue(true)
+	end)
+	s.server:tick(0.2)
+	ok(s:shopShown(), "on")
+	s.sim.run(function()
+		setting:SetValue(false)
+	end)
+	s.server:tick(0.2)
+	ok(not s:shopShown() and not s.G.GoingOnceShoppingToggle:IsVisible(), "off again")
+	eq(s:list():GetAlpha(), 1, "Blizzard's list is back")
+	eq(next(s.G.GoingOnceAPI.GetWanted()), nil, "nothing wanted")
+	noAddonErrors(s)
+end)
+
+test("a reagent you track the recipe of is made, not bought: its own reagents are listed", function()
+	local BOLT, COAT = 18400, 18404
+	local spec = {
+		known = deepcopy(SHOP.known),
+		recipes = {
+			{ id = COAT, name = "Test Coat", makes = 90001, reagents = { { 14048, 6 } } },
+			{ id = BOLT, name = "Bolt of Runecloth", makes = 14048, reagents = { { 14047, 5 } } },
+		},
+		tracked = { COAT },
+		bags = { { itemID = 14048, count = 1 } },
+	}
+	spec.known[#spec.known + 1] = { itemID = 14048, name = "Bolt of Runecloth" }
+	local s = shopping({ spec = spec, want = { [COAT] = 2 } })
+	eq(s:shopNames(), "Bolt of Runecloth 1/12", "bolts to buy, as nothing says you make them")
+	s.sim.run(function()
+		s.G.C_TradeSkillUI.SetRecipeTracked(BOLT, true, false)
+	end)
+	s.server:tick(0.1)
+	eq(s:charDB().want[BOLT], 11, "tracking the bolt starts at as many as are missing")
+	local wanted = s.G.GoingOnceAPI.GetWanted()
+	eq(wanted[14048], nil, "no bolts to buy")
+	eq(wanted[14047], 55, "but their cloth")
+	s:closeHouse()
+	s:openHouse("Horde")
+	s.server:tick(0.2)
+	eq(s:shopNames(), "Runecloth 0/55", "and that is what the list shows")
+	noAddonErrors(s)
+end)
+
+test("GetWanted gives other addons every missing reagent, a vendor's too", function()
+	local s = shopping({ want = { [ROBE] = 2 }, spec = { bags = { { itemID = 14341, count = 1 } } } })
+	local wanted = s.G.GoingOnceAPI.GetWanted()
+	eq(wanted[14341], 3, "thread, after the one in the bags")
+	eq(wanted[14047], 16, "cloth")
+	eq(wanted[12938], 2, "a soulbound reagent")
+	noAddonErrors(s)
+end)
+
+-- A session with the craft cost on: what it whispers and puts in chat is kept in `sent` and `drafted`.
+local function costing(opts)
+	opts = opts or {}
+	opts.settings = opts.settings or {}
+	if opts.settings.craftCost == nil then
+		opts.settings.craftCost = true
+	end
+	local s = shopping(opts)
+	s.sent, s.drafted = {}, {}
+	s.sim.impl["C_ChatInfo.SendChatMessage"] = function(text, kind, _, target)
+		s.sent[#s.sent + 1] = { text = text, kind = kind, target = target }
+	end
+	-- The sim does not boot Blizzard's chat.
+	s.G.ChatFrameUtil = {
+		OpenChat = function(text)
+			s.drafted[#s.drafted + 1] = text
+		end,
+	}
+	s.server:tick(3)
+	return s
+end
+
+-- Right-clicks the recipe in Blizzard's own objective tracker and returns its menu's entries: their text, and `pick`,
+-- which clicks one. The sim opens no menu frame, so the menu is described and its entries read from that.
+function Session:recipeMenu(recipeID)
+	local G = self.G
+	local module = G.ProfessionsRecipeTracker
+	local block, elements
+	self.sim.run(function()
+		module:BeginLayout()
+		module.availableHeight = 600
+		module:AddRecipe(recipeID, false)
+		block = module:GetExistingBlock(recipeID)
+	end)
+	self.sim:hover(block.HeaderButton)
+	local create = G.MenuUtil.CreateContextMenu
+	G.MenuUtil.CreateContextMenu = function(owner, generator)
+		local description = G.MenuUtil.CreateRootMenuDescription(G.MenuVariants.GetDefaultContextMenuMixin())
+		G.Menu.PopulateDescription(generator, owner, description)
+		elements = {}
+		for _, element in description:EnumerateElementDescriptions() do
+			elements[#elements + 1] = element
+		end
+	end
+	self.sim.run(function()
+		block:OnHeaderClick("RightButton")
+	end)
+	G.MenuUtil.CreateContextMenu = create
+	self.sim:takeErrors() -- the quest log's, from the tracker coming up
+	local entries = {}
+	for _, element in ipairs(elements) do
+		local text = G.MenuUtil.GetElementText(element)
+		if text then
+			entries[#entries + 1] = plain(text)
+		end
+	end
+	entries.pick = function(text)
+		for _, element in ipairs(elements) do
+			if (G.MenuUtil.GetElementText(element) or ""):find(text, 1, true) then
+				return self.sim:input(function()
+					element:Pick(G.MenuInputContext.MouseButton, "LeftButton")
+				end)
+			end
+		end
+		error("no menu entry with " .. text, 2)
+	end
+	return entries
+end
+
+test("the tracker's menu offers a recipe's cost to the last whisperer, and for your chat box", function()
+	local s = costing({ want = { [ROBE] = 2 }, settings = { scanOnOpen = true } })
+	s.server:fire("CHAT_MSG_WHISPER", "how much for two robes?", "Ada Quickstitch")
+	local entries = s:recipeMenu(ROBE)
+	-- 16 Runecloth at 10s, 4 Rune Thread at a vendor's 50s; no one sells Blood of Heroes.
+	eq(
+		table.concat(entries, " / "),
+		"Untrack / Whisper the cost to Ada Quickstitch (3g 60s, 1 with no price)"
+			.. " / Put the cost in chat (3g 60s, 1 with no price)",
+		"Blizzard's menu, with two entries more"
+	)
+	entries.pick("Whisper the cost")
+	eq(s.sent[1].kind .. " " .. s.sent[1].target, "WHISPER Ada Quickstitch", "sent on the click")
+	eq(
+		plain(s.sent[1].text),
+		"[Test Robe] x2: mats about 3g 60s (16 Runecloth, 4 Rune Thread) plus 2 Blood of Heroes",
+		"what it says"
+	)
+	entries.pick("Put the cost")
+	eq(s.drafted[1], s.sent[1].text, "the same line, to edit first")
+	s.sim.world.units.target = { name = "Bo Threadneedle", isPlayer = true, friendly = true }
+	eq(#s:recipeMenu(ROBE), 4, "a friendly player you target is offered as well")
+	s:recipeMenu(ROBE).pick("Bo Threadneedle")
+	eq(s.sent[2].target, "Bo Threadneedle", "and gets it")
+	s.sim.world.units.target = { name = "Ada Quickstitch", isPlayer = true, friendly = true }
+	eq(#s:recipeMenu(ROBE), 3, "once, when the target is who whispered")
+	noAddonErrors(s)
+end)
+
+test("the craft cost works without the Shopping list, for one craft, and is not there when off", function()
+	local s = costing({ settings = { shoppingList = false, scanOnOpen = true } })
+	eq(s.G.GoingOnceShoppingToggle, nil, "no Shopping list")
+	eq(table.concat(s:recipeMenu(BAG), " / "), "Untrack / Put the cost in chat (3g 80s)", "no one to whisper")
+	s = costing({ settings = { craftCost = false } })
+	s.server:fire("CHAT_MSG_WHISPER", "?", "Ada Quickstitch")
+	eq(table.concat(s:recipeMenu(BAG), " / "), "Untrack", "off: Blizzard's menu as it is")
+	noAddonErrors(s)
+end)
+
+test("a cost with old or no prices says so in the menu", function()
+	local s = costing()
+	eq(s:recipeMenu(ROD)[2], "Put the cost in chat (no prices yet)", "nothing scanned")
+	s = costing({ settings = { scanOnOpen = true } })
+	local now = s.G.GetServerTime()
+	s.sim.impl.GetServerTime = function()
+		return now + 3 * 86400
+	end
+	eq(s:recipeMenu(BAG)[2], "Put the cost in chat (3g 80s, prices from 3 days ago)", "scanned three days ago")
+	noAddonErrors(s)
+end)
+
+test("a cost message fits one chat line however many reagents a recipe has", function()
+	local reagents, known, listed = {}, deepcopy(SHOP.known), {}
+	for i = 1, 24 do
+		reagents[i] = { 80000 + i, 10 }
+		local item = { itemID = 80000 + i, name = "Extraordinary Test Reagent " .. i }
+		if i % 2 == 0 then
+			item.tiers = { { unitPrice = 100, quantity = 50 } }
+			listed[#listed + 1] = item
+		else
+			known[#known + 1] = item
+		end
+	end
+	local s = costing({
+		settings = { scanOnOpen = true },
+		spec = {
+			recipes = { { id = 1, name = "Test Everything", makes = 90001, reagents = reagents } },
+			known = known,
+			commodities = listed,
+			tracked = { 1 },
+		},
+	})
+	s:recipeMenu(1).pick("Put the cost")
+	local text = s.drafted[1]
+	ok(#text <= 255, "within a chat line: " .. #text)
+	ok(text:find("%+%d+ more%) plus .*%+%d+ more$"), "says how many it left out: " .. text)
+	noAddonErrors(s)
+end)
+
+test("a reagent the game has no details of yet waits, then gets its price and button", function()
+	local s = shopping({ spec = { tracked = {} } })
+	local infoOf = s.sim.impl["C_AuctionHouse.GetItemKeyInfo"]
+	s.sim.impl["C_AuctionHouse.GetItemKeyInfo"] = function(itemKey)
+		return itemKey.itemID ~= 14047 and infoOf(itemKey) or nil
+	end
+	s.sim.run(function()
+		s.G.C_TradeSkillUI.SetRecipeTracked(ROBE, true, false)
+	end)
+	ok(not s:shopShown(), "tracked with the auction house open: only the button comes up")
+	s.sim:click(s.G.GoingOnceShoppingToggle)
+	s.server:tick(0.2)
+	ok(not s:shopRow(14047).Buy:IsEnabled(), "waiting")
+	s.sim.impl["C_AuctionHouse.GetItemKeyInfo"] = infoOf
+	s.server:fire("ITEM_KEY_ITEM_INFO_RECEIVED", 14047)
+	s.server:tick(0.2)
+	eq(s:shopLabel(14047), "Buy 8", "ready")
+	s:shopBuy(14047)
+	eq(s.server:count("ConfirmCommoditiesPurchase"), 1, "and it buys")
+	noAddonErrors(s)
+end)
+
+test("the Shopping list's pieces keep clear of each other and of Blizzard's", function()
+	local s = shopping({ spec = { tracked = { ROBE, BAG } } })
+	local view, toggle = s.G.GoingOnceShoppingList, s.G.GoingOnceShoppingToggle
+	s.sim:expectNoOverlap(toggle, s.G.GoingOnceScanStatus)
+	s.sim:expectNoOverlap(toggle, s.G.AuctionHouseFrame.MoneyFrameBorder)
+	s.sim:expectOnScreen(toggle)
+	local x, y, w, h = s.sim:rect(view)
+	local lx, ly, lw, lh = s.sim:rect(s:list())
+	eq(table.concat({ x, y, w, h }, " "), table.concat({ lx, ly, lw, lh }, " "), "over all of Blizzard's list")
+	local row = s:shopRow(14047)
+	for _, pair in ipairs({ { "Name", "Have" }, { "Have", "Each" }, { "Each", "Cost" }, { "Cost", "Buy" } }) do
+		eq(s.sim:overlap(row[pair[1]], row[pair[2]]), 0, pair[1] .. " and " .. pair[2])
+	end
+	eq(s.sim:overlap(view.ScrollBox, view.Total), 0, "the total is under the rows")
+	eq(s.sim:overlap(view.Total, view.Elsewhere), 0, "and over the vendor line")
+	noAddonErrors(s)
+end)
+
+-----------------------------------------------------------------------------------------------------------
 
 local filter = arg and arg[1]
+-- tests/run.sh shares the scenarios out over processes: GOINGONCE_SHARD=2/8 runs the second of every eight.
+local shard, shards = (os.getenv("GOINGONCE_SHARD") or "1/1"):match("^(%d+)/(%d+)$")
+shard, shards = tonumber(shard), tonumber(shards)
 local passed, failed = 0, 0
-for _, t in ipairs(tests) do
-	if not filter or t.name:find(filter, 1, true) then
+for i, t in ipairs(tests) do
+	if (i - shard) % shards == 0 and (not filter or t.name:find(filter, 1, true)) then
 		local ok_, err = xpcall(t.fn, debug.traceback)
 		if ok_ then
 			passed = passed + 1

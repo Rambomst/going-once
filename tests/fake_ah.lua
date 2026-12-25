@@ -36,6 +36,12 @@ Fake.keyOf = keyOf
 -- spec.reagentBag: the same for an equipped reagent bag (bag 5). Posting takes from them and lists what it posts as
 -- your own. spec.postWarning: a post needs its confirmation, as before the weekly maintenance; spec.postError: the
 -- server takes no posts; spec.postRefuse: an error code a post is answered with.
+-- spec.known: { { itemID, name, bind? } }, items the client knows that no one lists here (bind 1: soulbound when
+-- picked up). spec.bank: what the bank holds, as spec.bags; with spec.bankUncounted the client only counts it once it
+-- has been open. What is bought lands in the mailbox (self.mail); spec.mail puts something in it first, and
+-- spec.mailShown is how many mails the inbox shows at once.
+-- spec.recipes: { { id, name, makes, reagents = { { itemID, count } } } }, of a Tailoring the player has;
+-- spec.tracked: the recipe IDs ticked with Track Recipe.
 function Fake.install(sim, spec)
 	local self = setmetatable({}, Fake)
 	self.sim = sim
@@ -74,9 +80,12 @@ function Fake.install(sim, spec)
 		self.info[item.itemID] = { name = item.name, isCommodity = false, isEquipment = true }
 	end
 	for _, c in ipairs(spec.commodities or {}) do
-		c.itemKey = { itemID = c.itemID, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 }
+		c.itemKey = { itemID = c.itemID, itemLevel = c.itemLevel or 0, itemSuffix = 0, battlePetSpeciesID = 0 }
 		self.commodities[c.itemID] = c
 		self.info[c.itemID] = { name = c.name, isCommodity = true, isEquipment = false }
+	end
+	for _, k in ipairs(spec.known or {}) do
+		self.info[k.itemID] = { name = k.name, isCommodity = true, isEquipment = false, bind = k.bind }
 	end
 	local function fill(list)
 		local bag = {}
@@ -97,6 +106,11 @@ function Fake.install(sim, spec)
 	end
 	-- Slot by slot, by bag ID.
 	self.bags = { [0] = fill(spec.bags or {}), [5] = spec.reagentBag and fill(spec.reagentBag) }
+	-- The bank's first tab is bag 6.
+	self.bags[6] = spec.bank and fill(spec.bank)
+	self.bankCounted = not spec.bankUncounted
+	self.mail = spec.mail or {}
+	self.mailShown = spec.mailShown or 50
 
 	local impl = sim.impl
 	local function log(name, ...)
@@ -141,7 +155,7 @@ function Fake.install(sim, spec)
 			info.vendor or 100,
 			7,
 			0,
-			0
+			info.bind or 0
 	end
 	impl["C_Item.GetItemInfoInstant"] = function(item)
 		local itemID = idOf(item)
@@ -174,7 +188,7 @@ function Fake.install(sim, spec)
 		return self.throttleReady
 	end)
 	api("HasFavorites", function()
-		return false
+		return spec.hasFavorites == true
 	end)
 	api("SupportsCopperValues", function()
 		return true
@@ -198,6 +212,14 @@ function Fake.install(sim, spec)
 			isEquipment = info.isEquipment,
 		}
 	end)
+	api("MakeItemKey", function(itemID, itemLevel, itemSuffix, battlePetSpeciesID)
+		return {
+			itemID = itemID,
+			itemLevel = itemLevel or 0,
+			itemSuffix = itemSuffix or 0,
+			battlePetSpeciesID = battlePetSpeciesID or 0,
+		}
+	end)
 	api("SendBrowseQuery", function()
 		self.browseGen = (self.browseGen or 0) + 1
 		local gen = self.browseGen
@@ -215,7 +237,8 @@ function Fake.install(sim, spec)
 			self:fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
 		end, self.browseAnswer)
 	end)
-	-- Favorites: the rows of the items spec.favorites names, answered as a browse search is.
+	-- Favorites: the rows of the items spec.favorites names, answered as a browse search is. With spec.hasFavorites
+	-- Blizzard's frame searches for them itself as it opens.
 	api("SearchForFavorites", function()
 		self.browseGen = (self.browseGen or 0) + 1
 		local gen = self.browseGen
@@ -414,6 +437,7 @@ function Fake.install(sim, spec)
 						table.remove(item.auctions, i)
 					end
 					self.money = self.money - amount
+					self.mail[#self.mail + 1] = { itemID = item.itemID, count = 1 }
 					local events = {}
 					if not self.noCompletedEvent then
 						events[#events + 1] = { "AUCTION_HOUSE_PURCHASE_COMPLETED", auctionID }
@@ -469,6 +493,7 @@ function Fake.install(sim, spec)
 			left = left - take
 		end
 		self.money = self.money - q.total
+		self.mail[#self.mail + 1] = { itemID = itemID, count = quantity }
 		bought({ "COMMODITY_PURCHASE_SUCCEEDED" })
 	end)
 	api("CancelCommoditiesPurchase", function()
@@ -489,16 +514,91 @@ function Fake.install(sim, spec)
 		local bag, slot = location:GetBagAndSlot()
 		return self.bags[bag] and self.bags[bag][slot]
 	end
-	local function carried(itemID)
+	local function countIn(bag, itemID)
 		local n = 0
-		for _, bag in pairs(self.bags) do
-			for _, b in pairs(bag) do
-				if b.itemID == itemID then
-					n = n + b.count
-				end
+		for _, b in pairs(self.bags[bag] or {}) do
+			if b.itemID == itemID then
+				n = n + b.count
 			end
 		end
 		return n
+	end
+	local function carried(itemID)
+		return countIn(0, itemID) + countIn(5, itemID)
+	end
+	impl["C_Item.GetItemCount"] = function(item, includeBank)
+		local itemID = idOf(item)
+		return carried(itemID) + (includeBank and self.bankCounted and countIn(6, itemID) or 0)
+	end
+	sim.G.GetInboxNumItems = function()
+		return math.min(#self.mail, self.mailShown), #self.mail
+	end
+	sim.G.GetInboxItem = function(index, attachment)
+		local mail = attachment == 1 and index <= self.mailShown and self.mail[index]
+		if mail then
+			return self.info[mail.itemID].name, mail.itemID, 134400, mail.count
+		end
+	end
+	sim.G.ATTACHMENTS_MAX_RECEIVE = 16
+
+	-- Tailoring, and Blizzard's own list of tracked recipes.
+	if spec.recipes then
+		local recipes = {}
+		for i, r in ipairs(spec.recipes) do
+			recipes[i] = { id = r.id, name = r.name, category = 1, itemID = r.makes, reagents = r.reagents }
+		end
+		sim.world.professions = {
+			{
+				skillLineID = 197,
+				name = "Tailoring",
+				skill = 300,
+				max = 300,
+				categories = { { id = 1, name = "Cloth" } },
+				recipes = recipes,
+			},
+		}
+		-- Every slot has this list, empty for one of a fixed amount; the sim's schematics leave it out.
+		local schematicOf = impl["C_TradeSkillUI.GetRecipeSchematic"]
+		impl["C_TradeSkillUI.GetRecipeSchematic"] = function(recipeID, isRecraft)
+			local schematic = schematicOf(recipeID, isRecraft)
+			for _, slot in ipairs(schematic and schematic.reagentSlotSchematics or {}) do
+				slot.variableQuantities = {}
+			end
+			return schematic
+		end
+	end
+	self.tracked = {}
+	for i, recipeID in ipairs(spec.tracked or {}) do
+		self.tracked[i] = recipeID
+	end
+	local function trackedAt(recipeID)
+		for i, id in ipairs(self.tracked) do
+			if id == recipeID then
+				return i
+			end
+		end
+	end
+	impl["C_TradeSkillUI.GetRecipesTracked"] = function(isRecraft)
+		return isRecraft and {} or { unpack(self.tracked) }
+	end
+	impl["C_TradeSkillUI.IsRecipeTracked"] = function(recipeID, isRecraft)
+		return not isRecraft and trackedAt(recipeID) ~= nil
+	end
+	impl["C_TradeSkillUI.SetRecipeTracked"] = function(recipeID, tracked)
+		local at = trackedAt(recipeID)
+		if tracked and not at then
+			self.tracked[#self.tracked + 1] = recipeID
+		elseif not tracked and at then
+			table.remove(self.tracked, at)
+		end
+		self:fire("TRACKED_RECIPE_UPDATE", recipeID, tracked)
+	end
+	impl["C_TradeSkillUI.GetRecipeLink"] = function(recipeID)
+		for _, r in ipairs(spec.recipes or {}) do
+			if r.id == recipeID then
+				return string.format("|cffffd000|Henchant:%d|h[%s]|h|r", recipeID, r.name)
+			end
+		end
 	end
 	impl["C_Container.GetContainerNumSlots"] = function(bag)
 		return self.bags[bag] and 16 or 0
@@ -704,6 +804,41 @@ function Fake.install(sim, spec)
 		return post(true, location, duration, quantity, buyout)
 	end)
 	return self
+end
+
+-- Opens the mailbox and reads it, as the client does; `take` moves what the inbox shows into the bags.
+function Fake:openMail(take)
+	self:fire("MAIL_SHOW")
+	self:fire("MAIL_INBOX_UPDATE")
+	self:tick(0.3)
+	if take then
+		for _ = 1, math.min(#self.mail, self.mailShown) do
+			local mail = table.remove(self.mail, 1)
+			self:give(mail.itemID, mail.count)
+			self:fire("MAIL_INBOX_UPDATE")
+		end
+		self:fire("BAG_UPDATE_DELAYED")
+		self:tick(0.3)
+	end
+	self:fire("MAIL_CLOSED")
+	self:tick(0.1)
+end
+
+-- Puts items in the bags without a word to the client.
+function Fake:give(itemID, count)
+	for slot = 1, 16 do
+		if not self.bags[0][slot] then
+			self.bags[0][slot] = { itemID = itemID, count = count }
+			return
+		end
+	end
+end
+
+function Fake:openBank()
+	self.bankCounted = true
+	self:fire("BANKFRAME_OPENED")
+	self:tick(0.6)
+	self:fire("BANKFRAME_CLOSED")
 end
 
 function Fake:sortedAuctions(item)

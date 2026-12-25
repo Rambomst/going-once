@@ -66,6 +66,25 @@ one apart, shows them on item tooltips, and puts a **Post** list beside the Sell
   tab as before: right-click the item in your bags.
 - Below what a vendor pays, it asks for a second click. It posts for as long as the Sell tab's duration says.
 
+### Shopping for tracked recipes (off until you turn it on)
+
+Two extras for crafters. Both are off to start with, and add nothing to the game's windows until you turn them on in
+the settings.
+
+- **The shopping list:** tick Blizzard's own **Track Recipe** box in the Professions window and say how many to make in
+  the **Want** box beside it. While something is missing, the auction house opens on a list of the reagents you still
+  need, with what you have, the price, and a Buy button for the missing amount: rest the mouse on a row, then one click
+  buys. A search of your own takes its place, and the button under the list brings it back.
+  - It counts your bags, your bank and your mailbox, where purchases go. The Want box counts down as you craft.
+  - What vendors sell without limit (thread, vials, spices) is named under the list, not bought here at a markup. With
+    [Bulk Goods](https://www.curseforge.com/wow/addons/bulk-goods), a vendor's quantity window opens at the amount
+    you need.
+  - For a reagent you make yourself, such as a bolt of cloth, track its recipe too: the list then buys what the bolts
+    take instead of the bolts.
+- **The craft cost:** right-click a tracked recipe in the objective tracker to whisper what its reagents cost to whoever
+  whispered you last or to your target, or to put the line in your chat box to edit first. Reagents with no known
+  price are named apart from the total.
+
 ### Other addons
 
 Addons that read Auctionator's prices (SkillUp Forever, DisenchantBuddy, Syndicator and others) get Going Once's
@@ -96,6 +115,8 @@ In Options, AddOns, Going Once, or type `/goingonce`:
 - **Post above a few cheap listings** (on): off, Post uses the cheapest and warns instead.
 - **Hide junk in the Post list** (on): gray items stay off it, since a vendor buys them.
 - **Chat lines** (on): after each purchase, post and scan.
+- **Shopping list for tracked recipes** (off): the Want box and the list on the Buy tab.
+- **Craft cost in the tracker's menu** (off): whisper or type what a tracked recipe's reagents cost.
 - **Saved trade good amounts:** Forget puts every trade good back to buying one at a time.
 
 ## "Internal auction error"
@@ -121,7 +142,7 @@ If Going Once saves you some clicks and you'd like to say thanks, you can
 
 ## Development
 
-The addon runs four files, plus the settings row template in `GoingOnce.xml`:
+The addon runs six files, plus the settings row template in `GoingOnce.xml`:
 
 - `GoingOnce.lua`, the Buy column and what it shares:
   - **Offers** (`Send`, `ReadItem`, `ReadCommodity`): reading a row's auctions, and what a read found.
@@ -137,6 +158,10 @@ The addon runs four files, plus the settings row template in `GoingOnce.xml`:
   for other addons (`GoingOnceAPI`, and Auctionator's price calls when Auctionator is not installed).
 - `Tooltip.lua`: the price lines on item tooltips.
 - `Sell.lua`: the Post list and the one post in flight, from the click to the auction house's answer.
+- `Recipes.lua`: what the tracked recipes still need (`Needs`), the Want box, the bank and mailbox counts, the vendor
+  goods and their prices, and the cost in the tracker's menu. It registers events only for the settings that are on.
+- `Shopping.lua`: the shopping list over Blizzard's results. Its rows are slots like the Buy column's with a `need`, so
+  a click goes through the same purchase.
 
 The auction house rules it is built on:
 
@@ -188,6 +213,11 @@ The auction house rules it is built on:
   frame does; the server then creates an auction for each, one after another (`AUCTION_MULTISELL_UPDATE`). The post
   counts as done once all are up, by the multisell count, `AUCTION_HOUSE_AUCTION_CREATED` or the copies gone from
   the bags, whichever gets there first, so it does not hang on which events Forever's server sends.
+- The shopping list searches one item at a time, as the mouse rests on it. `C_AuctionHouse.SearchForItemKeys` would
+  fill Blizzard's list with all of them at once, but Forever's server was seen not to answer it, and a request it never
+  answers blocks the auction house until you log out.
+- An item is listed under a key with its item level. A trade good is found by its ID alone; any other single item only
+  under its level.
 
 ### Prices for other addons
 
@@ -195,6 +225,9 @@ The auction house rules it is built on:
 open auction house, else the player's faction's). It returns the cheapest unit price seen in copper, when it was seen
 (server time) and how many were listed, or nil. `GoingOnceAPI.GetHouse()` names the house nil stands for, and
 `GoingOnceAPI.RegisterCallback(callback)` calls `callback()` after prices change.
+
+`GoingOnceAPI.GetWanted()` returns how many of each reagent the player's tracked recipes still need, as
+`{ [itemID] = count }`, after their bags, bank and mailbox. It is empty while the shopping list is off.
 
 Lua is formatted with [StyLua](https://github.com/JohnnyMorganz/StyLua): run `stylua .`, which reads `.stylua.toml`.
 
@@ -212,6 +245,7 @@ The first run downloads forever_sim at the commit pinned in `tests/forever_sim.t
 client data it runs against, into `~/.cache/goingonce-sim`.
 
 - `tests/run.sh "trade good"` runs only the scenarios whose names contain that text.
+- The scenarios run side by side, in one process per CPU up to 12. `GOINGONCE_JOBS=1` runs them one at a time.
 - `FOREVER_SIM` points the tests at another forever_sim folder, such as the one in a forever-core checkout
   (`.agents/skills/wow-forever-addon/tooling/forever_sim`).
 - `GOINGONCE_BASELINE=1` runs a scenario on Blizzard's UI alone, to tell a gap in the sim from a fault in the
